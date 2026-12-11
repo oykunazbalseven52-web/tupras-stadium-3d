@@ -284,7 +284,9 @@ export function BlockHover() {
     if (e.delta > 4) return
     e.stopPropagation()
     // tıklanan = ekranda vurgulanan/etiketlenen blok (hover ile aynı kaynak); hover yoksa aynı çözümleyici
-    const id = useStore.getState().hoveredBlockId ?? resolve(e)
+    // dokunmatikte hover yok/eskimiş olabilir → olaydan çöz; farede ekranda vurgulanan blok, yoksa olaydan
+    const touch = (e.nativeEvent as PointerEvent).pointerType === 'touch' || (e.nativeEvent as PointerEvent).pointerType === 'pen'
+    const id = touch ? resolve(e) : (useStore.getState().hoveredBlockId ?? resolve(e))
     if (!id) return
     document.body.style.cursor = ''
     useStore.getState().selectBlock(id)

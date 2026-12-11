@@ -1,3 +1,4 @@
+import { useDesktop } from '../useDesktop'
 import { BLOCKS, getBlock } from '../../data/blocks'
 import { useState } from 'react'
 import { TicketSheet } from './TicketSheet'
@@ -9,6 +10,7 @@ import { getSeatInfo } from '../../scene/stadium/api'
 import { tl } from './format'
 
 export function SeatPanel() {
+  const desktop = useDesktop()
   const [count, setCount] = useState(1)
   const [confirmed, setConfirmed] = useState(false)
   const seat = useStore(s => s.selectedSeat)
@@ -25,7 +27,7 @@ export function SeatPanel() {
   const dot = polar(angle,b?.tier === 'upper' ? 72+fraction*12 : 57+fraction*13,b?.tier === 'upper' ? 40+fraction*8 : 29+fraction*8)
   return <>
     <button className="btn ghost seat-back" data-focus-panel onClick={() => useStore.getState().back()}>← Koltuk haritası · Esc</button>
-    <details className="card seat-location"><summary className="mono">Konum · {viewLabel}</summary><div className="location-content">
+    <details open={desktop || undefined} className="card seat-location"><summary className="mono">Konum · {viewLabel}</summary><div className="location-content">
       <svg viewBox="0 0 200 155" role="img" aria-label={`Blok ${seat?.blockId}, Boğaz yönüne göre konum`}>
         <ellipse cx="100" cy="65" rx="88" ry="51" fill="none" stroke="#777"/>
         {BLOCKS.map(block => {

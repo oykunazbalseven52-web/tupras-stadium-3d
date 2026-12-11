@@ -1,13 +1,15 @@
+import { useDesktop } from '../useDesktop'
 import { getBlock } from '../../data/blocks'
 import { useStore } from '../../store'
 import { tl } from './format'
 import { Roll } from './Roll'
 
 export function BlockCard() {
+  const desktop = useDesktop()
   const id = useStore((s) => s.hoveredBlockId)
   const b = id ? getBlock(id) : undefined
   return (
-    <details className="card blockcard" aria-live="polite"><summary className="blockcard-summary">{id ? `Blok ${id} · ${b?.standName} · ${b ? tl(b.price) : ''}` : 'Bir blok seçin · Bilgi için dokunun'}</summary><div className="blockcard-content">
+    <details open={desktop || undefined} className="card blockcard" aria-live="polite"><summary className="blockcard-summary">{id ? `Blok ${id} · ${b?.standName} · ${b ? tl(b.price) : ''}` : 'Bir blok seçin · Bilgi için dokunun'}</summary><div className="blockcard-content">
       {id ? (
         <>
           <span className="mono dim">Blok</span>

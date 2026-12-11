@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 import type { SeatRef } from './data/types'
+import { getBlock } from './data/blocks'
+import { isSeatSold } from './data/seats'
 
 export type Phase = 'intro' | 'overview' | 'block' | 'seatmap' | 'seat'
 
@@ -41,13 +43,17 @@ export const useStore = create<AppState>((set, get) => ({
   },
   selectBlock: (id) => {
     const st = get()
-    if (st.transitioning || st.phase !== 'overview') return
+    if (st.transitioning || st.phase !== 'overview' || !getBlock(id)) return
     set({ selectedBlockId: id, hoveredBlockId: null, selectedSeat: null, phase: 'seatmap', transitioning: true })
   },
   hoverSeat: (hoveredSeat) => set({ hoveredSeat }),
   selectSeat: (s) => {
     const st = get()
     if (st.transitioning || st.phase !== 'seatmap' || s.blockId !== st.selectedBlockId) return
+    const b = getBlock(s.blockId)
+    const ok = (n: number, max: number) => Number.isInteger(n) && n >= 1 && n <= max
+    if (!b || !ok(s.row, b.rows) || !ok(s.seat, b.seatsPerRow)) return
+    if (isSeatSold(s)) return st.notify('Bu koltuk satılmış')
     set({ selectedSeat: s, hoveredSeat: null, phase: 'seat', transitioning: true })
   },
   back: () => {

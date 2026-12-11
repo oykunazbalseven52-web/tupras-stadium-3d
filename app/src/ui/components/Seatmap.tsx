@@ -1,3 +1,4 @@
+import { useDesktop } from '../useDesktop'
 import { useEffect, useRef } from 'react'
 import { getBlock } from '../../data/blocks'
 import { isSeatSold, seatPrice } from '../../data/seats'
@@ -5,6 +6,7 @@ import { useStore } from '../../store'
 import { tl } from './format'
 
 export function SeatmapPanels() {
+  const desktop = useDesktop()
   const blockId = useStore(s => s.selectedBlockId)
   const hs = useStore(s => s.hoveredSeat)
   const b = blockId ? getBlock(blockId) : undefined
@@ -32,7 +34,7 @@ export function SeatmapPanels() {
   return <>
     <div className="seatmap-tl">
       <button className="btn ghost" onClick={() => useStore.getState().back()}>← Bloklara dön · Esc</button>
-      <details className="card blockinfo"><summary>Blok {blockId} · {b?.standName}</summary><p className="mono">{b ? `${b.tier === 'lower' ? 'Alt kat' : 'Üst kat'} · ${tl(b.price)}’den başlayan · Görüş ${b.viewScore}` : ''}</p></details>
+      <details open={desktop || undefined} className="card blockinfo"><summary>Blok {blockId} · {b?.standName}</summary><p className="mono">{b ? `${b.tier === 'lower' ? 'Alt kat' : 'Üst kat'} · ${tl(b.price)}’den başlayan · Görüş ${b.viewScore}` : ''}</p></details>
     </div>
     <div className="seatmap-bc">
       <div className="seat-keyboard card" data-focus-panel tabIndex={0} role="group" aria-label="Koltuk seçimi. Oklarla gezin, Enter ile seçin." onKeyDown={e => {
