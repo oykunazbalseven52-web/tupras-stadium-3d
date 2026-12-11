@@ -47,6 +47,9 @@ const OV = {
   maxR: 1500,
   horizonDist: 4000, // görünür ufuk mesafesi (ufuk alçalması için)
 }
+const _cPos = new Vector3()
+const _cTgt = new Vector3()
+const smoothstep01 = (x: number) => x * x * (3 - 2 * x)
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 1.3
 /** iç görünümde ek yükseklik açısı: tribünler ve saha yukarıdan net */
@@ -273,6 +276,7 @@ export function CameraDirector() {
     s.elAdd += ((view === 'top' ? TOP_EL : view === 'interior' ? INTERIOR_EL : 0) - s.elAdd) * vk
     // iç ve kuş bakışında bakış ufuktan stadyum merkezine döner
     s.topMix += ((view === 'normal' ? 0 : 1) - s.topMix) * vk
+    s.inMix += ((view === 'interior' ? 1 : 0) - s.inMix) * smooth(1.6, dt)
     s.zoom += (s.zoomT - s.zoom) * smooth(8, dt)
     // kamera hedefe yumuşak yaklaşır: olay titremesi kareye taşınmaz
     const dk = smooth(14, dt)
@@ -292,7 +296,8 @@ export function CameraDirector() {
 
     const liveMode = s.tween || s.intro.active ? s.toMode : s.mode
     livePose(s, liveMode, aspect, s.livePos, s.liveTarget)
-    const liveFov = fovFor(liveMode, aspect)
+    // saha ortasında daha geniş açı: iki tribün katı birlikte görünsün
+    const liveFov = fovFor(liveMode, aspect) + (liveMode === 'overview' ? smoothstep01(s.inMix) * 22 : 0)
 
     let near = nearFor(s.mode)
     if (s.intro.active) {
@@ -454,6 +459,7 @@ function createState() {
     zoom: 1, // overview tekerlek yakınlaştırması (R çarpanı)
     zoomT: 1,
     elAdd: 0, // iç/kuş bakışı görünümü ek yükseklik açısı (yumuşak)
+    inMix: 0, // iç görünüm: kamera saha ortasında (0 dış yörünge, 1 saha merkezi)
     topMix: 0, // kuş bakışı: bakış ufuktan stadyum merkezine döner
     dragAzT: 0, // sürükleme hedefi (olaylar yazar); dragAz kare başına buna yumuşakça yaklaşır
     dragElT: 0,
@@ -574,8 +580,20 @@ function livePose(s: State, mode: Mode, aspect: number, outPos: Vector3, outTarg
     const elB = MathUtils.lerp(OV.elevDesk, OV.elevPort, k) + s.dragEl + s.elAdd
     const az = azB + amp * Math.sin(t * 0.09) * 3 * DEG + s.parX * 2.5 * DEG
     const el = elB + amp * Math.sin(t * 0.13 + 1.3) * 0.8 * DEG + s.parY * 1.5 * DEG
-    const rMul = s.zoom * (1 + amp * Math.sin(t * 0.21) * 0.006)
+    const rMul = (s.inMix > 0.999 ? 1 : s.zoom) * (1 + amp * Math.sin(t * 0.21) * 0.006)
     overviewPose(s, aspect, azB, elB, az, el, rMul, outPos, outTarget)
+    if (s.inMix > 0.001) {
+      // saha ortası: yörünge kamerasının baktığı yöne bak; sürükleme = 360° bakınma, tekerlek = göz yüksekliği
+      const m = smoothstep01(s.inMix)
+      const yaw = az + Math.PI
+      const pitch = (4 * DEG + s.dragEl * 1.4) * 1
+      const cp = Math.cos(pitch)
+      const h = MathUtils.lerp(4, 16, MathUtils.clamp((s.zoom - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN), 0, 1))
+      _cPos.set(0, h, 0)
+      _cTgt.set(Math.cos(yaw) * cp, Math.sin(pitch), Math.sin(yaw) * cp).multiplyScalar(60).add(_cPos)
+      outPos.lerp(_cPos, m)
+      outTarget.lerp(_cTgt, m)
+    }
     return
   }
   if (mode === 'seatmap') {

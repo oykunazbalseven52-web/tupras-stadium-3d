@@ -2,7 +2,7 @@ import { useStore, type OverviewView } from '../../store'
 
 const OPTS: { v: OverviewView; label: string; title: string }[] = [
   { v: 'normal', label: 'Normal', title: 'Çatılı dış görünüm' },
-  { v: 'interior', label: 'İç görünüm', title: 'Çatıyı gizle, tribünleri ve sahayı göster' },
+  { v: 'interior', label: 'İç görünüm', title: 'Sahanın ortasına in, etrafına 360° bak' },
   { v: 'top', label: 'Kuş bakışı', title: 'Stadyuma tepeden bak' },
 ]
 
@@ -19,7 +19,7 @@ export function ViewSwitch() {
           </button>
         ))}
       </div>
-      <p className="vs-hint mono dim">Sürükle: döndür · Tekerlek: yakınlaş</p>
+      <p className="vs-hint mono dim">{view === 'interior' ? 'Sürükle: etrafına bak · Tekerlek: yükseklik' : 'Sürükle: döndür · Tekerlek: yakınlaş'}</p>
     </div>
   )
 }
