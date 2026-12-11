@@ -159,3 +159,49 @@ body{overflow:hidden;font-family:var(--f-body);color:var(--ink);-webkit-font-smo
 
 .topbar [title]{pointer-events:auto}
 @media(prefers-reduced-motion:reduce){.intro{transition:none}.intro-name span,.intro-line i{animation:none;opacity:1}}
+
+/* Tur 3 — bilet grubu, odak ve kompakt HUD */
+.blockcard-summary{display:none;cursor:pointer;pointer-events:auto}
+.blockcard:not([open])>.blockcard-content{display:block}
+.keyboard-seat-detail{display:none}
+.seat-keyboard:focus-visible .keyboard-seat-detail{display:inline}
+.seat-keyboard:focus-visible .keyboard-seat-hint{display:none}
+.sm:has(.seat-keyboard:focus-visible) .seat-tooltip{display:none}
+.seat-tooltip.is-sold{color:#bbb;border-color:#62666c;background:#202226}
+.seat-location{top:auto;bottom:28px;left:24px;width:190px;background:rgba(8,10,13,.64)}
+.seat-location summary{cursor:pointer;pointer-events:auto}
+.seat-location:not([open])>.location-content{display:block}
+.seat-location .location-content{margin-top:8px}
+.seatpanel{left:auto;right:28px;translate:none;width:min(860px,calc(100vw - 266px));grid-template-columns:1fr auto;gap:14px 20px}
+.sp-info{grid-row:span 2}
+.sp-price{font-size:38px}
+.total-label{display:block;margin-bottom:5px;font-weight:400;white-space:nowrap}
+.party-size{display:flex;align-items:center;gap:12px;margin-top:12px}
+.party-size select{pointer-events:auto;background:#202226;color:var(--ink);border:1px solid #888;padding:7px 12px;font:inherit}
+.party-size select:focus-visible{outline:2px solid white;outline-offset:3px}
+.seat-warning{color:#e1cba5;line-height:1.5;margin:8px 0}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.ticket-sheet{pointer-events:auto;color:var(--ink);background:#101216;border:1px solid #777;padding:28px;width:min(440px,calc(100vw - 24px));max-height:88dvh;overflow:auto;text-align:center}
+.ticket-sheet::backdrop{background:rgba(0,0,0,.8)}
+.ticket-sheet svg{display:block;width:144px;margin:20px auto}
+.ticket-sheet h2{font-family:var(--f-display);font-size:34px;margin:0 0 12px}
+.ticket-sheet p{line-height:1.5}
+@media(max-width:720px){
+ .blockcard{padding:12px 14px;max-height:38dvh;overflow:auto}
+ .blockcard-summary{display:block;font-size:12px;line-height:1.5}
+ .blockcard:not([open])>.blockcard-content{display:none}
+ .blockcard-content{padding-top:10px}
+ .block-list{width:calc(100vw - 24px);padding:10px 12px}
+ .block-options{max-height:30dvh}
+ .block-option{min-height:48px}
+ .blockinfo,.seatpanel{max-height:38dvh;overflow:auto}
+ .seatpanel{left:12px;right:12px;width:auto;bottom:12px;grid-template-columns:1fr auto;padding:12px;gap:10px}
+ .sp-info{grid-row:auto;grid-column:1 / -1}
+ .sp-price{font-size:29px}
+ .sp-title{font-size:23px}
+ .sp-actions .btn{padding:11px 18px}
+ .seat-location{top:auto;bottom:calc(38dvh + 24px);left:12px;width:132px;padding:8px;background:rgba(8,10,13,.6);max-height:25dvh;overflow:auto}
+ .seat-location:not([open])>.location-content{display:none}
+ .seat-location summary{font-size:10px}
+ .seat-tooltip{width:250px;padding:8px 12px}
+}

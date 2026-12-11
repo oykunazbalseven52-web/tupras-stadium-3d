@@ -35,11 +35,13 @@ const INTRO_FOCUS = new Vector3(0, 14, 0)
 const OVERVIEW_AZ_OFFSET = Math.PI + 0.18
 const OV = {
   elevDesk: 19 * DEG,
-  elevPort: 25 * DEG,
+  elevPort: 28 * DEG,
   horizonDesk: 0.55, // ufuk NDC y (0.55 → ekranın üstünden %22.5)
-  horizonPort: 0.44,
+  horizonPort: 0.5,
   boxX: 0.9,
+  boxXPort: 0.96, // dikeyde stadyum genişliğin ~%90+'ını doldurur
   boxBottom: -0.86,
+  boxBottomPort: -0.76, // alttaki UI kartının üstünde kalır → stadyum ekranın orta-alt yarısında
   topGap: 0.1, // stadyum üstü ile ufuk arası (NDC) — Boğaz şeridi
   minR: 140,
   maxR: 1500,
@@ -268,12 +270,32 @@ export function CameraDirector() {
       s.tmp.subVectors(s.livePos, s.snapEnd).multiplyScalar(ep)
       s.pos.add(s.tmp)
       // yönelim: yaw/pitch enterpolasyonu (canlı varış yönüyle)
-      const w = s.kind === 'toSeat' ? MathUtils.smoothstep(et, fast ? 0 : 0.15, fast ? 0.6 : 0.9) : s.kind === 'fromSeat' ? MathUtils.smoothstep(et, 0.05, 0.75) : et
       s.tmp.subVectors(s.liveTarget, s.livePos)
       const yaw1 = Math.atan2(s.tmp.x, s.tmp.z)
       const pitch1 = Math.asin(MathUtils.clamp(s.tmp.y / (s.tmp.length() || 1), -1, 1))
-      const yaw = s.yaw0 + (s.yawDelta0 + wrap(yaw1 - s.yaw1Snap)) * w
-      const pitch = MathUtils.clamp(MathUtils.lerp(s.pitch0, pitch1, w) - s.pitchDip * Math.sin(Math.PI * w), -84 * DEG, 60 * DEG)
+      let yaw: number
+      let pitch: number
+      if (s.kind === 'toOverview' || s.kind === 'fromSeat') {
+        // dönüş: bakış hedefi yol boyunca blok / stadyum merkezine kilitli; yaw her zaman en kısa yoldan
+        const over = s.kind === 'toOverview'
+        s.tmp.copy(s.blockCenter)
+        if (over) s.tmp.lerp(ORBIT_CENTER, MathUtils.smoothstep(p, 0, 0.75))
+        s.tmp.sub(s.pos)
+        const hd = Math.hypot(s.tmp.x, s.tmp.z)
+        const yawL = hd > 4 ? Math.atan2(s.tmp.x, s.tmp.z) : s.yaw0
+        const pitchL = Math.atan2(s.tmp.y, Math.max(hd, 1e-3))
+        const wl = over ? MathUtils.smoothstep(et, 0, 0.3) : MathUtils.smoothstep(et, 0.12, 0.6)
+        const we = MathUtils.smoothstep(et, over ? 0.55 : 0.7, 1)
+        const yawA = s.yaw0 + wrap(yawL - s.yaw0) * wl
+        const yawE = s.yaw0 + s.yawDelta0 + wrap(yaw1 - s.yaw1Snap)
+        yaw = yawA + wrap(yawE - yawA) * we
+        pitch = MathUtils.lerp(MathUtils.lerp(s.pitch0, pitchL, wl), pitch1, we)
+        pitch = MathUtils.clamp(pitch - s.pitchDip * Math.sin(Math.PI * we), -84 * DEG, 60 * DEG)
+      } else {
+        const w = s.kind === 'toSeat' ? MathUtils.smoothstep(et, fast ? 0 : 0.15, fast ? 0.6 : 0.9) : et
+        yaw = s.yaw0 + (s.yawDelta0 + wrap(yaw1 - s.yaw1Snap)) * w
+        pitch = MathUtils.clamp(MathUtils.lerp(s.pitch0, pitch1, w) - s.pitchDip * Math.sin(Math.PI * w), -84 * DEG, 60 * DEG)
+      }
       const cp = Math.cos(pitch)
       s.target.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp).multiplyScalar(30).add(s.pos)
       const bump = s.reduced ? 0 : s.fovBump * Math.sin(Math.PI * ep) * (1 - ep * 0.35)
@@ -352,6 +374,7 @@ function createState() {
     smPos: new Vector3(0, 120, 0),
     smTarget: new Vector3(),
     smAspect: -1,
+    ovCache: { aspect: -1, fov: -1, az: 0, el: 0, R: 400 },
     smD: 0, // seatmap kamerasının blok profilindeki d (ön kenardan dışarı)
     seatEye: new Vector3(),
     seatTheta: 0,
@@ -423,36 +446,46 @@ function fits(s: State, pos: Vector3, tanV: number, tanH: number, pts: Vector3[]
   return true
 }
 
-/** Overview: (az, el) yörüngesinde ufuk sabit, stadyum kutuya sığan en küçük mesafe. */
-function overviewPose(s: State, aspect: number, az: number, el: number, rMul: number, outPos: Vector3, outTarget: Vector3) {
+/** Overview çerçevesi: R mesafesinde (az, el) yörüngesi; ufuk sabit. s.f/r/u ve outPos'u yazar. (Modül kapsamı: closure yok) */
+function ovFrame(s: State, R: number, az: number, el: number, lookDown: number, outPos: Vector3) {
+  const ce = Math.cos(el)
+  outPos.set(Math.cos(az) * ce * R, Math.sin(el) * R, Math.sin(az) * ce * R).add(ORBIT_CENTER)
+  const pitch = lookDown + Math.atan(outPos.y / OV.horizonDist)
+  const cp = Math.cos(pitch)
+  s.f.set(-Math.cos(az) * cp, -Math.sin(pitch), -Math.sin(az) * cp)
+  basis(s.f, s.r, s.u)
+}
+
+/**
+ * Overview: ufuk sabit, stadyum kutuya sığan en küçük mesafe. 16 adımlı çözüm yalnız aspect / taban az-el
+ * (sürükleme dahil) değişince çalışır; idle nefes / parallax çözülen R üstüne bindirilir.
+ */
+function overviewPose(s: State, aspect: number, azBase: number, elBase: number, az: number, el: number, rMul: number, outPos: Vector3, outTarget: Vector3) {
   const k = portraitK(aspect)
   const tanV = Math.tan((fovFor('overview', aspect) * DEG) / 2)
-  const tanH = tanV * aspect
   const hz = MathUtils.lerp(OV.horizonDesk, OV.horizonPort, k)
   const lookDown = Math.atan(hz * tanV)
-  const ce = Math.cos(el)
-  const bx = Math.cos(az) * ce
-  const by = Math.sin(el)
-  const bz = Math.sin(az) * ce
-  const hx = -Math.cos(az)
-  const hzz = -Math.sin(az)
-  const pose = (R: number) => {
-    outPos.set(bx * R, by * R, bz * R).add(ORBIT_CENTER)
-    const pitch = lookDown + Math.atan(outPos.y / OV.horizonDist)
-    const cp = Math.cos(pitch)
-    s.f.set(hx * cp, -Math.sin(pitch), hzz * cp)
-    basis(s.f, s.r, s.u)
+  const c = s.ovCache
+  if (c.aspect !== aspect || c.fov !== tanV || Math.abs(c.az - azBase) > 1e-5 || Math.abs(c.el - elBase) > 1e-5) {
+    const tanH = tanV * aspect
+    const bx = MathUtils.lerp(OV.boxX, OV.boxXPort, k)
+    const bb = MathUtils.lerp(OV.boxBottom, OV.boxBottomPort, k)
+    let lo = OV.minR
+    let hi = OV.maxR
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) / 2
+      ovFrame(s, mid, azBase, elBase, lookDown, outPos)
+      if (fits(s, outPos, tanV, tanH, HULL, bx, bb, hz - OV.topGap)) hi = mid
+      else lo = mid
+    }
+    c.aspect = aspect
+    c.fov = tanV
+    c.az = azBase
+    c.el = elBase
+    c.R = hi
   }
-  let lo = OV.minR
-  let hi = OV.maxR
-  for (let i = 0; i < 16; i++) {
-    const mid = (lo + hi) / 2
-    pose(mid)
-    if (fits(s, outPos, tanV, tanH, HULL, OV.boxX, OV.boxBottom, hz - OV.topGap)) hi = mid
-    else lo = mid
-  }
-  const R = hi * rMul
-  pose(R)
+  const R = c.R * rMul
+  ovFrame(s, R, az, el, lookDown, outPos)
   outTarget.copy(s.f).multiplyScalar(R).add(outPos)
 }
 
@@ -463,9 +496,11 @@ function livePose(s: State, mode: Mode, aspect: number, outPos: Vector3, outTarg
   if (mode === 'overview') {
     const k = portraitK(aspect)
     const baseAz = Math.atan2(WORLD.bosphorusDir[1], WORLD.bosphorusDir[0]) + OVERVIEW_AZ_OFFSET
-    const az = baseAz + s.dragAz + amp * Math.sin(t * 0.09) * 3 * DEG + s.parX * 2.5 * DEG
-    const el = MathUtils.lerp(OV.elevDesk, OV.elevPort, k) + s.dragEl + amp * Math.sin(t * 0.13 + 1.3) * 0.8 * DEG + s.parY * 1.5 * DEG
-    overviewPose(s, aspect, az, el, 1 + amp * Math.sin(t * 0.21) * 0.006, outPos, outTarget)
+    const azB = baseAz + s.dragAz
+    const elB = MathUtils.lerp(OV.elevDesk, OV.elevPort, k) + s.dragEl
+    const az = azB + amp * Math.sin(t * 0.09) * 3 * DEG + s.parX * 2.5 * DEG
+    const el = elB + amp * Math.sin(t * 0.13 + 1.3) * 0.8 * DEG + s.parY * 1.5 * DEG
+    overviewPose(s, aspect, azB, elB, az, el, 1 + amp * Math.sin(t * 0.21) * 0.006, outPos, outTarget)
     return
   }
   if (mode === 'seatmap') {
@@ -740,7 +775,11 @@ function startTransition(s: State, camera: PerspectiveCamera, to: Phase) {
     s.kind = 'toOverview'
     pts[0].copy(P0)
     profilePt(thB, -14, Math.max(P0.y, rTopB) + 26, pts[1])
-    pts[2].copy(E)
+    // açıklıktan sonra kordun ortasında ek nokta: Catmull-Rom'un yana taşmasını (savrulma) azaltır
+    pts[2].lerpVectors(pts[1], E, 0.45)
+    pts[2].y = Math.max(pts[2].y, pts[1].y + 4)
+    pts[3].copy(E)
+    n = 4
     dur = DUR.toOverview
     s.fovBump = 10
   } else if (toMode === 'seat' && fromMode === 'seatmap') {

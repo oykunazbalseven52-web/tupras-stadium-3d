@@ -7,7 +7,7 @@ export function BlockCard() {
   const id = useStore((s) => s.hoveredBlockId)
   const b = id ? getBlock(id) : undefined
   return (
-    <section className="card blockcard" aria-live="polite">
+    <details className="card blockcard" aria-live="polite"><summary className="blockcard-summary">{id ? `Blok ${id} · ${b?.standName} · ${b ? tl(b.price) : ''}` : 'Bir blok seçin · Bilgi için dokunun'}</summary><div className="blockcard-content">
       {id ? (
         <>
           <span className="mono dim">Blok</span>
@@ -30,6 +30,6 @@ export function BlockCard() {
           <p className="dim small">Üzerine gelin, tıklayarak tribüne dalın.</p>
         </>
       )}
-    </section>
+    </div></details>
   )
 }

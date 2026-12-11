@@ -22,7 +22,8 @@ export default function App() {
       >
         <PerformanceMonitor
           bounds={() => [50, 60]}
-          flipflops={4}
+          flipflops={8}
+          onFallback={() => setDpr(1)}
           onIncline={() => setDpr((d) => Math.min(MAX_DPR, +(d + 0.25).toFixed(2)))}
           onDecline={() => setDpr((d) => Math.max(1, +(d - 0.25).toFixed(2)))}
         />

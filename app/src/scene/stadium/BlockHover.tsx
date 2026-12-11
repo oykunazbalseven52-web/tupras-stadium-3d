@@ -1,10 +1,10 @@
 import { useEffect, useMemo } from 'react'
 import { useFrame, type ThreeEvent } from '@react-three/fiber'
-import { BufferAttribute, BufferGeometry, DoubleSide, MeshBasicMaterial, type Object3D } from 'three'
-import { BLOCKS, BLOCK_INDEX } from '../../data/blocks'
+import { BufferAttribute, BufferGeometry, CanvasTexture, Color, DoubleSide, MeshBasicMaterial, Quaternion, SRGBColorSpace, Sprite, SpriteMaterial, Vector3, type Object3D, type PerspectiveCamera } from 'three'
+import { BLOCKS, BLOCK_INDEX, getBlock } from '../../data/blocks'
 import type { Tier } from '../../data/types'
 import { useStore } from '../../store'
-import { getBlockAtAngle } from './api'
+import { getBlockAnchor, getBlockAtAngle } from './api'
 import { GB, rp } from './build'
 import { FACADE, ROOF, TIERS, pointToRing, roofOuterY, roofPlan, roofYt, rowD, rowY } from './layout'
 import { outlineMaterial } from './materials'
@@ -38,13 +38,24 @@ function buildOverlay() {
   return gb.build(false, 'aBlock')
 }
 
-/** Blok kenar çizgileri (ön, arka, iki yan) — LineSegments, aBlock ile shader'da filtrelenir */
+/** Blok kenar çizgileri (ön, arka, iki yan) — ekran-uzayı kalın çizgi (segment başına 4 köşe), aBlock ile shader'da filtrelenir */
 function buildOutline() {
   const pos: number[] = []
+  const pb: number[] = []
+  const end: number[] = []
+  const side: number[] = []
   const blk: number[] = []
+  const idx: number[] = []
   const seg = (a: number[], b: number[], bi: number) => {
-    pos.push(a[0], a[1], a[2], b[0], b[1], b[2])
-    blk.push(bi, bi)
+    const base = pos.length / 3
+    for (const [e, sd] of [[0, -1], [0, 1], [1, -1], [1, 1]]) {
+      pos.push(a[0], a[1], a[2])
+      pb.push(b[0], b[1], b[2])
+      end.push(e)
+      side.push(sd)
+      blk.push(bi)
+    }
+    idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3)
   }
   BLOCKS.forEach((b, bi) => {
     const t = TIERS[b.tier]
@@ -62,21 +73,64 @@ function buildOutline() {
       seg(rp(ta, dF, yF), rp(tb, dF, yF), bi)
       seg(rp(ta, dB, yB), rp(tb, dB, yB), bi)
     }
-    for (const th of [a0, a1]) {
-      // yan kenar: sıra basamaklarını izleyen eğik çizgi
-      const R = 6
-      for (let j = 0; j < R; j++) {
-        const fa = j / R
-        const fb = (j + 1) / R
-        seg(rp(th, dF + (dB - dF) * fa, yF + (yB - yF) * fa), rp(th, dF + (dB - dF) * fb, yF + (yB - yF) * fb), bi)
-      }
-    }
+    for (const th of [a0, a1]) seg(rp(th, dF, yF), rp(th, dB, yB), bi)
   })
   const g = new BufferGeometry()
   g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3))
+  g.setAttribute('aB', new BufferAttribute(new Float32Array(pb), 3))
+  g.setAttribute('aEnd', new BufferAttribute(new Float32Array(end), 1))
+  g.setAttribute('aSide', new BufferAttribute(new Float32Array(side), 1))
   g.setAttribute('aBlock', new BufferAttribute(new Float32Array(blk), 1))
+  g.setIndex(idx)
   g.computeBoundingSphere()
   return g
+}
+
+/** Hover edilen bloğun üstünde 3B blok numarası: canvas dokulu sprite (siyah zemin, beyaz büyük rakam) */
+function makeLabel() {
+  const c = document.createElement('canvas')
+  c.width = 256
+  c.height = 160
+  const tex = new CanvasTexture(c)
+  tex.colorSpace = SRGBColorSpace
+  tex.anisotropy = 4
+  // renk ≤0.85: bloom eşiğinin altında, net okunur
+  const mat = new SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, color: new Color(0.85, 0.85, 0.85), opacity: 0 })
+  const sprite = new Sprite(mat)
+  sprite.center.set(0.5, 0)
+  sprite.renderOrder = 20
+  sprite.raycast = () => {}
+  sprite.visible = false
+  const draw = (id: string, sub: string) => {
+    const ctx = c.getContext('2d')!
+    ctx.clearRect(0, 0, 256, 160)
+    // pim: alt orta üçgen
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.moveTo(112, 128)
+    ctx.lineTo(144, 128)
+    ctx.lineTo(128, 158)
+    ctx.closePath()
+    ctx.fill()
+    ctx.fillStyle = '#ffffff'
+    ctx.beginPath()
+    ctx.roundRect(4, 4, 248, 126, 14)
+    ctx.fill()
+    ctx.fillStyle = '#050506'
+    ctx.beginPath()
+    ctx.roundRect(10, 10, 236, 114, 10)
+    ctx.fill()
+    ctx.fillStyle = '#ffffff'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'alphabetic'
+    ctx.font = '800 92px "Big Shoulders Display", "Arial Narrow", Arial, sans-serif'
+    ctx.fillText(id, 128, 94)
+    ctx.font = '600 20px "Inter Tight", Arial, sans-serif'
+    ctx.fillStyle = '#bfc1c6'
+    ctx.fillText(sub, 128, 116)
+    tex.needsUpdate = true
+  }
+  return { sprite, mat, tex, draw }
 }
 
 /** Çatı yüzeyi + cephe duvarı: düşük poligonlu görünmez raycast vekili. aKind: 0 çatı, 1 cephe */
@@ -122,16 +176,67 @@ const angDist = (a: number, b: number) => {
 }
 
 export function BlockHover() {
-  const r = useMemo(() => ({ overlay: buildOverlay(), outline: buildOutline(), proxy: buildProxy(), mat: outlineMaterial() }), [])
+  const r = useMemo(() => ({ overlay: buildOverlay(), outline: buildOutline(), proxy: buildProxy(), mat: outlineMaterial(), label: makeLabel() }), [])
+  const hoverInside = useMemo(() => ({ v: false }), [])
   const phase = useStore((s) => s.phase)
   const active = phase === 'overview'
 
-  useFrame((_, dt) => {
+  useEffect(
+    () => () => {
+      r.label.tex.dispose()
+      r.label.mat.dispose()
+      r.outline.dispose()
+    },
+    [r],
+  )
+
+  const camMoved = useMemo(() => ({ p: new Vector3(), q: new Quaternion(), t: 0 }), [])
+  useFrame((state, dt) => {
     const s = useStore.getState()
     const u = r.mat.uniforms
     u.uTime.value += dt
+    u.uRes.value.set(state.size.width, state.size.height)
     u.uHover.value = s.phase === 'overview' && s.hoveredBlockId ? (BLOCK_INDEX.get(s.hoveredBlockId) ?? -1) : -1
     u.uSel.value = (s.phase === 'seatmap' || s.phase === 'block') && s.selectedBlockId ? (BLOCK_INDEX.get(s.selectedBlockId) ?? -1) : -1
+
+    // blok etiketi
+    const L = r.label
+    const id = s.phase === 'overview' ? s.hoveredBlockId : null
+    if (id && id !== L.sprite.userData.id) {
+      const b = getBlock(id)
+      if (b) {
+        L.draw(b.id, `${b.standName.toLocaleUpperCase('tr-TR')} · ${b.tier === 'lower' ? 'ALT' : 'ÜST'}`)
+        const a = getBlockAnchor(id)
+        // bloğun hemen üstü (derinlik testi yok: çatı/üst kat altında kalsa da okunur)
+        L.sprite.position.copy(a.center).addScaledVector(a.outward, -5)
+        L.sprite.position.y = a.center.y + 7
+        L.sprite.userData.id = id
+      }
+    }
+    const target = id ? 1 : 0
+    L.mat.opacity += (target - L.mat.opacity) * (1 - Math.exp(-dt * 12))
+    if (Math.abs(L.mat.opacity - target) < 0.01) L.mat.opacity = target
+    L.sprite.visible = L.mat.opacity > 0
+    // sabit ekran boyu (~44 px yükseklik): uzaklığa göre ölçek
+    if (L.sprite.visible) {
+      const cam = state.camera as PerspectiveCamera
+      const dist = cam.position.distanceTo(L.sprite.position)
+      const hWorld = (2 * dist * Math.tan(((cam.fov || 40) * Math.PI) / 360) * 52) / Math.max(1, state.size.height)
+      L.sprite.scale.set(hWorld * 1.6, hWorld, 1)
+    }
+
+    // Kamera (idle nefes / parallax / sürükleme) fare oynamadan da hareket eder → hover bayatlar ve tıklanan blok
+    // hover'dan farklı çıkardı (106→107 kök nedeni). Overview'da kamera kıpırdadıysa son imleç konumuyla yeniden raycast.
+    if (s.phase === 'overview' && !s.transitioning && hoverInside.v) {
+      camMoved.t += dt
+      const moved = camMoved.p.distanceToSquared(state.camera.position) > 1e-4 || 1 - Math.abs(camMoved.q.dot(state.camera.quaternion)) > 1e-7
+      if (moved && camMoved.t > 0.08) {
+        camMoved.t = 0
+        camMoved.p.copy(state.camera.position)
+        camMoved.q.copy(state.camera.quaternion)
+        state.events.update?.()
+      }
+    }
   })
 
   useEffect(() => {
@@ -164,19 +269,22 @@ export function BlockHover() {
   }
   const onMove = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation()
+    hoverInside.v = true
     const id = resolve(e)
     const st = useStore.getState()
     document.body.style.cursor = id ? 'pointer' : ''
     if (id !== st.hoveredBlockId) st.hoverBlock(id)
   }
   const onOut = () => {
+    hoverInside.v = false
     document.body.style.cursor = ''
     useStore.getState().hoverBlock(null)
   }
   const onClick = (e: ThreeEvent<MouseEvent>) => {
     if (e.delta > 4) return
     e.stopPropagation()
-    const id = resolve(e)
+    // tıklanan = ekranda vurgulanan/etiketlenen blok (hover ile aynı kaynak); hover yoksa aynı çözümleyici
+    const id = useStore.getState().hoveredBlockId ?? resolve(e)
     if (!id) return
     document.body.style.cursor = ''
     useStore.getState().selectBlock(id)
@@ -188,7 +296,8 @@ export function BlockHover() {
         <mesh ref={(o) => void (refs.overlay = o)} geometry={r.overlay} material={invisible} />
         <mesh ref={(o) => void (refs.proxy = o)} geometry={r.proxy} material={invisible} />
       </group>
-      <lineSegments geometry={r.outline} material={r.mat} renderOrder={1} raycast={() => null} />
+      <mesh geometry={r.outline} material={r.mat} renderOrder={1} raycast={() => null} frustumCulled={false} />
+      <primitive object={r.label.sprite} />
     </group>
   )
 }

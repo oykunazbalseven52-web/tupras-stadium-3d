@@ -6,7 +6,7 @@ import { noRaycast } from './Bowl'
 
 const STONE = lin('#ddd6c6')
 const STONE_OLD = lin('#cdbfa6')
-const PAVING = lin('#1a1a19')
+const PAVING = lin('#9a9893') // B'nin açık gri taş plazasıyla uyumlu
 const WARM: RGB = [0.7, 0.5, 0.25]
 const SLAB: RGB = [0.04, 0.035, 0.03]
 
@@ -71,10 +71,10 @@ export function buildFacade() {
     [FACADE.pillarD + 0.75, FACADE.beamTop],
     [g - 0.2, FACADE.beamTop],
   ], STONE)
-  // zemin kaplaması
+  // zemin kaplaması: yalnız cam hattı → plaza başlangıcı (47.6 m) arası dar şerit; dışı B'nin plazası
   sweep(stone, 0, Math.PI * 2, 480, [
     [g, 0.05],
-    [g + 16, 0.05],
+    [47.7, 0.05],
   ], PAVING)
   // dikey taş pilastrlar (Roma kolonadı ritmi)
   const towers = [phaseToTheta((28 * Math.PI) / 180), phaseToTheta((-28 * Math.PI) / 180 + Math.PI * 2)]

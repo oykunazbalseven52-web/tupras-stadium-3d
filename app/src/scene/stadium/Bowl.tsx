@@ -4,7 +4,7 @@ import { CanvasTexture, RepeatWrapping } from 'three'
 import { BLOCKS } from '../../data/blocks'
 import { GB, lin, orientedBox, rp, segsFor, sweep, type Profile, type RGB } from './build'
 import { FACADE, LOCA, LOWER_ROWS, TIERS, arcTable, ringPoint, roofY, rowD, rowY, thetaAtLength } from './layout'
-import { emissiveVC, glassBandMaterial, litVC, ribbonMaterial } from './materials'
+import { glassBandMaterial, litVC, locaMaterial, ribbonMaterial } from './materials'
 
 const CONC = lin('#a9a9a5')
 const CONC_DARK = lin('#6d6e6c')
@@ -12,8 +12,6 @@ const CONC_WALL = lin('#8c8c88')
 const AISLE = lin('#d68a1e')
 const PORTAL = lin('#141516')
 
-const LOCA_WARM: RGB = [0.95, 0.62, 0.32]
-const LOCA_TOP: RGB = [0.22, 0.15, 0.09]
 const GLAZE: RGB = [0.05, 0.06, 0.08]
 
 const L = TIERS.lower
@@ -61,7 +59,6 @@ function upperProfile(rows: number): Profile {
 
 export function buildBowl() {
   const conc = new GB()
-  const emis = new GB()
   const glass = new GB()
   const n = BLOCKS.length / 2
   const lowP = lowerProfile()
@@ -74,12 +71,6 @@ export function buildBowl() {
     const segs = segsFor(thA, thB, 30, 2.5)
     // alt kat
     sweep(conc, thA, thB, segs, lowP, (i) => (i < 3 ? CONC_WALL : CONC))
-    // loca camı (sıcak ışık) + üst bant
-    sweep(emis, thA, thB, segs, [
-      [LOCA.glassD, LOWER_TOP],
-      [LOCA.glassD, LOCA.top - 0.7],
-      [LOCA.glassD, LOCA.top],
-    ], (i) => (i === 0 ? LOCA_WARM : LOCA_TOP))
     // loca arka duvarı + tavan
     sweep(conc, thA, thB, segs, [
       [LOCA_BACK, LOWER_TOP],
@@ -178,7 +169,29 @@ export function buildBowl() {
       }
     }
   }
-  return { conc: conc.build(), emis: emis.build(false), glass: glass.build(false), ribbon: buildRibbon() }
+  return { conc: conc.build(), glass: glass.build(false), ribbon: buildRibbon(), loca: buildLoca() }
+}
+
+/** Loca bandı (koyu fasya + camlı localar): tam halka, uv.x = yay (m, içeriden okunur), uv.y = alt kenardan yükseklik (m) */
+export const LOCA_H = LOCA.top - LOWER_TOP
+function buildLoca() {
+  const gb = new GB()
+  const d = LOCA.glassD
+  const SEG = 900
+  const tab = arcTable(0, Math.PI * 2, d, 1024)
+  for (let j = 0; j <= SEG; j++) {
+    const sArc = (tab.length * j) / SEG
+    const th = thetaAtLength(tab, sArc)
+    const a = rp(th, d, LOWER_TOP)
+    const b = rp(th, d, LOCA.top)
+    gb.v(a[0], a[1], a[2], [1, 1, 1], tab.length - sArc, 0)
+    gb.v(b[0], b[1], b[2], [1, 1, 1], tab.length - sArc, LOCA_H)
+  }
+  for (let j = 0; j < SEG; j++) {
+    const k = j * 2
+    gb.idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3)
+  }
+  return gb.build(false)
 }
 
 /** Katlar arası LED şerit: tam halka, uv.x = yay uzunluğu (m, içeriden okunur yönde), uv.y = 0..1 */
@@ -233,7 +246,7 @@ export function Bowl() {
     const tex = ribbonTexture()
     // doku metre uzunluğu = bant yüksekliği (0.48·H) × en/boy (16)
     const mRibbon = ribbonMaterial(tex, 0.48 * RIBBON_H * 16)
-    return { ...g, tex, mConc: litVC(0.88), mEmis: emissiveVC(), mGlass: glassBandMaterial(), mRibbon }
+    return { ...g, tex, mConc: litVC(0.88), mGlass: glassBandMaterial(), mRibbon, mLoca: locaMaterial(LOCA_H) }
   }, [])
   useEffect(() => () => r.tex.dispose(), [r])
   useFrame((_, dt) => {
@@ -242,9 +255,9 @@ export function Bowl() {
   return (
     <group>
       <mesh geometry={r.conc} material={r.mConc} raycast={noRaycast} />
-      <mesh geometry={r.emis} material={r.mEmis} raycast={noRaycast} />
       <mesh geometry={r.glass} material={r.mGlass} raycast={noRaycast} />
       <mesh geometry={r.ribbon} material={r.mRibbon} raycast={noRaycast} />
+      <mesh geometry={r.loca} material={r.mLoca} raycast={noRaycast} />
     </group>
   )
 }

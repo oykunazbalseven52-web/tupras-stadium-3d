@@ -1,4 +1,4 @@
-import { Color, DoubleSide, MeshBasicMaterial, MeshStandardMaterial, ShaderMaterial, type Texture } from 'three'
+import { Color, DoubleSide, MeshBasicMaterial, MeshStandardMaterial, ShaderMaterial, Vector2, type Texture } from 'three'
 
 /** Beton / çelik vb. — vertex renkli, ışık alan */
 export const litVC = (roughness = 0.85, metalness = 0) =>
@@ -39,12 +39,16 @@ export function stoneMaterial(vertexColors: boolean) {
 /**
  * Koltuk: instanceColor > 1 olan kısım kendinden ışıklı (hover/seçim/müsait parlaması).
  * Uzakta (moiré azaltma) siyah-beyaz mozaik, blok ortalama tonuna (aAvg) yaklaşır — yalnız ≤1 renklerde.
+ * uHB/uHBAmt: overview blok hover'ı (aBlk = blok indeksi) — CPU renk yazımı yok.
  */
 export function seatMaterial() {
   const m = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.55, metalness: 0.0, vertexColors: true })
+  const u = { uHB: { value: -1 }, uHBAmt: { value: 0 }, uLift: { value: 0 } }
+  m.userData.u = u
   m.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, u)
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aAvg;')
+      .replace('#include <common>', '#include <common>\nattribute float aAvg;\nattribute float aBlk;\nuniform float uHB;\nuniform float uHBAmt;')
       .replace(
         '#include <color_vertex>',
         `#include <color_vertex>
@@ -54,12 +58,15 @@ export function seatMaterial() {
   float lod = smoothstep(140.0, 330.0, distance(ip, cameraPosition)) * 0.8;
   float hi = step(1.001, max(vColor.r, max(vColor.g, vColor.b)));
   vColor.rgb = mix(vColor.rgb, vec3(aAvg) * color.rgb, lod * (1.0 - hi));
+  // overview blok hover: blok koltukları soğuk beyaz (emissive ~0.3-0.45, bloom'a hafif değer), diğerleri hafif kısılır
+  float isHB = 1.0 - step(0.5, abs(aBlk - uHB));
+  vColor.rgb = mix(vColor.rgb, mix(vColor.rgb * 0.72, vec3(1.22, 1.28, 1.38), isHB), uHBAmt);
 }
 #endif`,
       )
-    s.fragmentShader = s.fragmentShader.replace(
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uLift;').replace(
       '#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\n#ifdef USE_COLOR\ntotalEmissiveRadiance += max(vColor.rgb - vec3(1.0), vec3(0.0)) * 1.4 + vColor.rgb * 0.04;\n#endif',
+      '#include <emissivemap_fragment>\n#ifdef USE_COLOR\ntotalEmissiveRadiance += max(vColor.rgb - vec3(1.0), vec3(0.0)) * 1.4 + vColor.rgb * (0.04 + uLift);\n#endif',
     )
   }
   return m
@@ -116,7 +123,7 @@ float lineMask(float dist, float w){ float fw = fwidth(dist)*1.2; return 1.0 - s
  * Çatı membranı (PTFE): tek mesh, iki yüz.
  *  - üst yüz: açık gri-beyaz, ışık alır; radyal yastık dikişleri shader'da (fwidth AA, moiré yok)
  *  - alt yüz: saha ışığıyla krem aydınlanmış (unlit, içe doğru parlak)
- *  - uOpacity: genel (faz) opaklık; uXray: overview x-ray (0.35 + fresnel kenar); uHover*: hover bloğu üstündeki dilim daha şeffaf
+ *  - uOpacity: genel (kamera/faz) opaklık; uXray: overview x-ray (~0.56 + fresnel kenar); uHover*: hover bloğu üstündeki dilim ~0.25
  * uv = (s: şerit enine 0..1, t: dış→iç 0..1); aTheta = halka parametresi θ.
  */
 export function membraneMaterial() {
@@ -174,14 +181,14 @@ float aaLine(float d, float w){ float f = fwidth(d) * 1.2 + 1e-5; return 1.0 - s
   outgoingLight = mix(outgoingLight, under, isUnder);
   // x-ray: yarı saydam, fresnel kenarı ve dikişler daha opak
   float fres = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 4.0);
-  float xa = clamp(0.36 + 0.6 * fres + 0.12 * seam, 0.0, 1.0);
+  float xa = clamp(0.56 + 0.3 * fres + 0.1 * seam, 0.0, 1.0);
   float a = mix(1.0, xa, uXray);
   // hover dilimi
   float rel = mod(vTheta - uHover0 + 6.2831853, 6.2831853);
   float edge = 0.012;
   float inS = smoothstep(-edge, edge, rel) * (1.0 - smoothstep(uHoverSpan - edge, uHoverSpan + edge, rel));
   inS = max(inS, 1.0 - smoothstep(0.0, edge, 6.2831853 - rel));
-  a *= 1.0 - uHoverAmt * inS * (0.8 - 0.4 * seam);
+  a = mix(a, min(a, 0.25 + 0.08 * seam), uHoverAmt * inS);
   diffuseColor.a = a * uOpacity;
 #include <opaque_fragment>`,
       )
@@ -249,21 +256,134 @@ export function ribbonMaterial(tex: Texture, aspect: number) {
   })
 }
 
-/** Blok kenar çizgisi (hover/seçili). aBlock: blok indeksi. depthTest açık. */
+/**
+ * Blok kenar çizgisi (hover/seçili): ekran-uzayı kalın çizgi (her segment 4 köşe; position=A, aB=B, aEnd 0/1, aSide ±1).
+ * aBlock: blok indeksi. depthTest açık. uRes: CSS piksel boyutu. Renk bloom eşiğinin hemen üstünde (ince hale).
+ */
 export function outlineMaterial() {
   return new ShaderMaterial({
     toneMapped: false,
     transparent: true,
     depthWrite: false,
-    uniforms: { uHover: { value: -1 }, uSel: { value: -1 }, uTime: { value: 0 } },
-    vertexShader: `attribute float aBlock; varying float vB; void main(){ vB = aBlock; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-    fragmentShader: `uniform float uHover; uniform float uSel; uniform float uTime; varying float vB;
+    uniforms: { uHover: { value: -1 }, uSel: { value: -1 }, uTime: { value: 0 }, uRes: { value: new Vector2(1440, 900) } },
+    vertexShader: `attribute float aBlock; attribute vec3 aB; attribute float aEnd; attribute float aSide;
+      uniform float uHover; uniform float uSel; uniform vec2 uRes; varying float vH; varying float vS;
       void main(){
-        float isH = 1.0 - step(0.5, abs(vB - uHover));
-        float isS = 1.0 - step(0.5, abs(vB - uSel));
-        if (isH + isS < 0.5) discard;
-        float a = isH * (0.85 + 0.15 * sin(uTime * 4.0)) + isS * 0.55;
-        gl_FragColor = vec4(vec3(1.6, 1.7, 1.85) * a, a);
+        vH = 1.0 - step(0.5, abs(aBlock - uHover));
+        vS = 1.0 - step(0.5, abs(aBlock - uSel));
+        if (vH + vS < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        mat4 pmv = projectionMatrix * modelViewMatrix;
+        vec4 a = pmv * vec4(position, 1.0);
+        vec4 b = pmv * vec4(aB, 1.0);
+        vec4 p = mix(a, b, aEnd);
+        vec2 sa = a.xy / max(a.w, 1e-3) * uRes;
+        vec2 sb = b.xy / max(b.w, 1e-3) * uRes;
+        vec2 d = sb - sa;
+        d = length(d) < 1e-4 ? vec2(1.0, 0.0) : normalize(d);
+        float w = vH * 3.2 + vS * 2.0;
+        p.xy += vec2(-d.y, d.x) * aSide * w / uRes * p.w;
+        gl_Position = p;
+      }`,
+    fragmentShader: `uniform float uTime; varying float vH; varying float vS;
+      void main(){
+        float a = vH * (0.88 + 0.12 * sin(uTime * 4.0)) + vS * 0.6;
+        gl_FragColor = vec4(vec3(1.0, 1.04, 1.1) * a, a);
+      }`,
+  })
+}
+
+/**
+ * Katlar arası loca bandı: koyu antrasit fasya + camlı loca sırası (içi sıcak ama loş, perdeli, silüetli) + alt/üst ince LED.
+ * uv.x = yay (m), uv.y = alt kenardan yükseklik (m). Tüm değerler bloom eşiğinin (0.9) altında, LED'ler hariç.
+ */
+export function locaMaterial(height: number) {
+  return new ShaderMaterial({
+    side: DoubleSide,
+    toneMapped: false,
+    uniforms: { uH: { value: height } },
+    vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `uniform float uH; varying vec2 vUv;
+      float h1(float n){ return fract(sin(n * 91.3458) * 47453.5453); }
+      float box(float v, float lo, float hi, float f){ return smoothstep(lo - f, lo + f, v) * (1.0 - smoothstep(hi - f, hi + f, v)); }
+      void main(){
+        float x = vUv.x; float y = vUv.y;
+        float fx = fwidth(x) * 0.8 + 1e-4; float fy = fwidth(y) * 0.8 + 1e-4;
+        vec3 fascia = vec3(0.011, 0.011, 0.013);
+        // ince yatay panel derzleri
+        fascia += vec3(0.012) * box(fract(y / 0.6), 0.0, 0.04, fy / 0.6);
+        float W = 4.2;
+        float id = floor(x / W);
+        float lx = fract(x / W) * W;
+        float r1 = h1(id), r2 = h1(id + 17.0), r3 = h1(id + 41.0), r4 = h1(id + 73.0);
+        float g0 = 0.62; float g1 = uH - 0.78;
+        float inGlass = box(lx, 0.09, W - 0.09, fx) * box(y, g0, g1, fy);
+        float gy = clamp((y - g0) / (g1 - g0), 0.0, 1.0);
+        // iç: sıcak tavan ışığı (üst parlak), bazı localar karanlık
+        float lit = step(0.32, r1);
+        vec3 warm = mix(vec3(0.30, 0.16, 0.06), vec3(0.34, 0.22, 0.11), r2) * (0.22 + 0.85 * gy * gy * gy) * (0.55 + 0.55 * r3);
+        vec3 inside = mix(vec3(0.016, 0.017, 0.022), warm, lit);
+        // perdeler: iki yanda, kıvrımlı
+        float cw = (0.25 + 0.9 * r3) * step(0.3, r4);
+        float cur = max(1.0 - smoothstep(cw - fx, cw + fx, lx), smoothstep(W - cw - fx, W - cw + fx, lx));
+        vec3 curtain = vec3(0.26, 0.18, 0.11) * (0.6 + 0.4 * sin(lx * 31.0)) * (0.5 + 0.5 * gy) * (0.35 + 0.65 * lit);
+        inside = mix(inside, curtain, cur);
+        // silüetler: oturan/ayakta seyirci (baş + gövde)
+        float sil = 0.0;
+        for (int k = 0; k < 3; k++) {
+          float fk = float(k);
+          float rk = h1(id * 3.1 + fk * 7.7);
+          if (rk > 0.42) {
+            float px = 0.75 + fk * 1.35 + (h1(id + fk * 13.0) - 0.5) * 0.5;
+            float hy = g0 + 0.95 + 0.35 * step(0.8, rk);
+            float head = 1.0 - smoothstep(0.11, 0.11 + fx * 1.5, length(vec2(lx - px, (y - hy) * 0.9)));
+            float body = box(lx, px - 0.23, px + 0.23, fx) * box(y, g0 - 0.1, hy - 0.12, fy);
+            sil = max(sil, max(head, body));
+          }
+        }
+        inside = mix(inside, inside * 0.1, sil * lit);
+        // cam: koyu yeşilimsi füme + üstten soğuk yansıma çizgisi
+        vec3 glass = inside * 0.62 + vec3(0.010, 0.013, 0.017) + vec3(0.03, 0.035, 0.045) * smoothstep(0.75, 1.0, gy);
+        // cam ortasında korkuluk (iç), ince kayıt
+        glass *= 1.0 - 0.55 * box(y, g0 + 1.02, g0 + 1.07, fy);
+        vec3 c = mix(fascia, glass, inGlass);
+        // LED şeritler: altta (bloğun üst sırası hizası) ve üstte
+        float ledB = box(y, 0.26, 0.34, fy);
+        float ledT = box(y, uH - 0.36, uH - 0.30, fy);
+        c += vec3(0.95, 0.96, 1.0) * ledB + vec3(0.8, 0.82, 0.86) * ledT;
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  })
+}
+
+/**
+ * Saha çevresi LED pano halkası: siyah-beyaz kayan reklam (yalnız kulüp/stadyum metni ve desen).
+ * uv.x = yay (m, sahadan okunur yönde), uv.y = 0..1 (pano yüksekliği). Saha tarafı ekran, arka yüz koyu kasa.
+ */
+export function boardMaterial(tex: Texture, aspect: number) {
+  return new ShaderMaterial({
+    side: DoubleSide,
+    toneMapped: false,
+    uniforms: { uTex: { value: tex }, uTime: { value: 0 }, uAspect: { value: aspect } },
+    vertexShader: `varying vec2 vUv; varying vec3 vP; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position,1.0); vP = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    fragmentShader: `uniform sampler2D uTex; uniform float uTime; uniform float uAspect; varying vec2 vUv; varying vec3 vP;
+      void main(){
+        float y = vUv.y;
+        float inside = step(dot(cameraPosition.xz - vP.xz, normalize(vP.xz)), 0.0);
+        float scr = smoothstep(0.06, 0.09, y) * (1.0 - smoothstep(0.91, 0.94, y));
+        // sayfa sayfa akış: 9 sn'de bir 1.2 sn kayar
+        float t = uTime / 9.0;
+        float page = floor(t) + smoothstep(0.86, 1.0, fract(t));
+        float x = vUv.x + page * uAspect * 0.25;
+        float ty = (y - 0.09) / 0.82;
+        float lum = texture2D(uTex, vec2(x / uAspect, ty)).r;
+        // LED piksel ızgarası (uzakta söner, moiré yok)
+        vec2 g = abs(fract(vec2(vUv.x / 0.025, y * 36.0)) - 0.5);
+        float fw = fwidth(vUv.x / 0.025);
+        float grid = mix(0.78 + 0.22 * step(max(g.x, g.y), 0.36), 0.9, smoothstep(0.25, 0.6, fw));
+        vec3 c = vec3(0.012) + vec3(0.86) * lum * grid;
+        c = mix(vec3(0.018, 0.018, 0.02), c, scr);
+        c = mix(vec3(0.03, 0.031, 0.034), c, inside);
+        gl_FragColor = vec4(c, 1.0);
       }`,
   })
 }

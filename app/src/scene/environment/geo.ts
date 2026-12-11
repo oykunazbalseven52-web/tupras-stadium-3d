@@ -9,29 +9,80 @@
  * Koordinat: metre, X = saha uzun ekseni, Z yatay (config/world.ts).
  */
 import {
-  BufferAttribute, BufferGeometry, DataTexture, LinearFilter, LinearMipmapLinearFilter, RGBAFormat, ShapeUtils, Vector2,
+  BufferAttribute, BufferGeometry, DataTexture, IcosahedronGeometry, InstancedBufferGeometry, InstancedInterleavedBuffer,
+  InterleavedBufferAttribute, LinearFilter, LinearMipmapLinearFilter, RGBAFormat, ShapeUtils, Sphere, Vector2, Vector3,
 } from 'three'
 import osm from '../../config/osm.json'
+import { ringPoint } from '../stadium/layout'
 import roadsJson from './roads.json'
 
 type P2 = [number, number]
 type OsmBuilding = { p: P2[]; h: number | null; n?: string }
 /** yol: t = sınıf (0 otoyol/ana arter … 4 servis/yaya), p = polyline, b = köprü/viyadük */
 type Road = { t: number; p: P2[]; b?: number }
-const OSM = osm as unknown as { coast: P2[][]; buildings: OsmBuilding[]; stadium: P2[] }
-const ROADS = roadsJson as unknown as Road[]
+type OsmData = { coast: P2[][]; buildings: OsmBuilding[]; stadium: P2[] }
+
+// ---------------------------------------------------------------- çalışma zamanı veri doğrulaması
+/** kıyı polyline indisleri 0..14 kara poligonlarında doğrudan kullanılır */
+const COAST_MIN = 15
+const isPt = (q: unknown): q is P2 =>
+  Array.isArray(q) && q.length >= 2 && Number.isFinite(q[0]) && Number.isFinite(q[1]) && Math.abs(q[0]) < 1e5 && Math.abs(q[1]) < 1e5
+/** geçerli noktaları ayıkla; en az `min` nokta kalmazsa null */
+function cleanLine(p: unknown, min: number): P2[] | null {
+  if (!Array.isArray(p)) return null
+  const out: P2[] = []
+  for (const q of p) if (isPt(q)) out.push([q[0], q[1]])
+  return out.length >= min ? out : null
+}
+/** OSM + yol verisini doğrula: bozuk kayıtlar atlanır; kıyı eksikse üretim anlamsız → hata (sade çevreye düşülür) */
+function readData(): { osm: OsmData; roads: Road[] } {
+  const raw = osm as unknown as Record<string, unknown>
+  const coastRaw = Array.isArray(raw.coast) ? raw.coast : []
+  const coast = coastRaw.map((c) => cleanLine(c, 2) ?? [])
+  if (coast.length < COAST_MIN || coast.slice(0, COAST_MIN).some((c) => c.length < 2))
+    throw new Error(`osm.json: kıyı verisi eksik/bozuk (${coast.length} polyline)`)
+  let skipped = 0
+  const buildings: OsmBuilding[] = []
+  for (const b of Array.isArray(raw.buildings) ? raw.buildings : []) {
+    const r = b as Record<string, unknown> | null
+    const p = r && cleanLine(r.p, 3)
+    if (!r || !p) { skipped++; continue }
+    const h = typeof r.h === 'number' && Number.isFinite(r.h) && r.h > 0 && r.h < 400 ? r.h : null
+    buildings.push({ p, h, n: typeof r.n === 'string' ? r.n : undefined })
+  }
+  const stadium = cleanLine(raw.stadium, 3) ?? []
+  const roads: Road[] = []
+  for (const x of Array.isArray(roadsJson) ? (roadsJson as unknown[]) : []) {
+    const r = x as Record<string, unknown> | null
+    const p = r && cleanLine(r.p, 2)
+    if (!r || !p || typeof r.t !== 'number' || !Number.isFinite(r.t)) { skipped++; continue }
+    roads.push({ t: Math.min(4, Math.max(0, Math.round(r.t))), p, b: typeof r.b === 'number' ? r.b : undefined })
+  }
+  if (skipped) console.warn(`[world] ${skipped} bozuk OSM/yol kaydı atlandı`)
+  return { osm: { coast, buildings, stadium }, roads }
+}
+let OSM: OsmData = { coast: [], buildings: [], stadium: [] }
+let ROADS: Road[] = []
 
 // ---------------------------------------------------------------- harita sınırları
 export const MAP = { x0: -5000, z0: -6000, size: 12000, res: 2048 }
 /** yakın zemin ışık dokusu (yol ışık hatları), 1.17 m/px */
 export const NEAR = { x0: -1200, z0: -1200, size: 2400, res: 2048 }
+/** stadyum meydanı dokusu, 0.78 m/px */
+export const PLAZA = { x0: -400, z0: -400, size: 800, res: 1024 }
+/** meydan: cephe ofsetinden (A'nın pilastr hattı 47.1) dışa; kaplama A'nın koyu zemin halkasının üstünde */
+const PLAZA_IN = 47.6, PLAZA_OUT = 84, PLAZA_Y = 0.09
+const TREE_MAX = 5200
 
 export type WorldAssets = {
   ground: BufferGeometry
   buildings: BufferGeometry
   lights: BufferGeometry
+  trees: InstancedBufferGeometry
+  plaza: BufferGeometry
   map: DataTexture
   near: DataTexture
+  plazaTex: DataTexture
 }
 
 // ---------------------------------------------------------------- yardımcılar
@@ -128,6 +179,8 @@ const LED: [number, number, number] = [0.8, 0.88, 1.0]
 // ================================================================ üretim
 async function generate(): Promise<WorldAssets> {
   sliceT = performance.now()
+  seed = 90217 // yeniden denemede aynı dünya
+  ;({ osm: OSM, roads: ROADS } = readData())
 
   // ---------------------------------------------------- 1) kara maskesi
   const mapCtx = makeCanvas(MAP.res)
@@ -478,21 +531,29 @@ async function generate(): Promise<WorldAssets> {
   }
   for (const [x, z] of palaceFoot) {
     const [px, py] = toPx(x, z)
-    mapCtx.fillStyle = 'rgba(0,0,128,1)'
-    mapCtx.beginPath(); mapCtx.arc(px, py, 4, 0, Math.PI * 2); mapCtx.fill()
+    mapCtx.fillStyle = 'rgba(0,0,100,1)'
+    mapCtx.beginPath(); mapCtx.arc(px, py, 2.2, 0, Math.PI * 2); mapCtx.fill()
   }
   const mapImg = mapCtx.getImageData(0, 0, MAP.res, MAP.res)
+  // A: yumuşak şehir ışıması (G + B'den küçült → bulanıklaştır → büyüt). Eskiden G'nin 5./6. mip'i
+  // örnekleniyordu; 32-64² texel bilineer → suda ve zeminde iri dama tahtası blokları.
+  await blurToAlpha(mapImg.data, MAP.res)
   const map = dataTex(new Uint8Array(mapImg.data.buffer), MAP.res)
   await idle(); sliceT = performance.now()
 
   // ---------------------------------------------------- 6) NEAR dokusu: OSM yollarından ince ışık hatları
-  // R: sodyum (sıcak) yol ışığı, G: LED (soğuk) ana arter ışığı, B: bina dibi / saray önü ışıması
+  // R: sodyum (sıcak) yol ışığı, G: LED (soğuk) ana arter ışığı, B: bina dibi / saray önü ışıması, A: asfalt maskesi
   const nCtx = makeCanvas(NEAR.res)
   nCtx.fillStyle = '#000'
   nCtx.fillRect(0, 0, NEAR.res, NEAR.res)
   nCtx.globalCompositeOperation = 'lighter'
   nCtx.lineCap = 'round'
   nCtx.lineJoin = 'round'
+  const aCtx = makeCanvas(NEAR.res)
+  aCtx.fillStyle = '#000'
+  aCtx.fillRect(0, 0, NEAR.res, NEAR.res)
+  aCtx.lineCap = 'round'
+  aCtx.lineJoin = 'round'
   const pxm = NEAR.res / NEAR.size
   // sınıfa göre: genişlik (m), sıcak/soğuk yoğunluk, lamba aralığı (m)
   const CLS = [
@@ -502,39 +563,44 @@ async function generate(): Promise<WorldAssets> {
     { w: 5.5, warm: 85, cool: 0, lamp: 26 },
     { w: 3.5, warm: 50, cool: 0, lamp: 22 },
   ]
-  const stroke = (p: P2[]) => {
-    nCtx.beginPath()
+  const stroke = (ctx: CanvasRenderingContext2D, p: P2[]) => {
+    ctx.beginPath()
     p.forEach(([x, z], i) => {
       const [px, py] = toPx(x, z, NEAR)
-      if (i) nCtx.lineTo(px, py)
-      else nCtx.moveTo(px, py)
+      if (i) ctx.lineTo(px, py)
+      else ctx.moveTo(px, py)
     })
   }
-  // geniş, çok sönük yayılma + ince çekirdek
+  // asfalt (A) + ince keskin ışık çekirdeği (geniş yayılma bandı kaldırıldı: uzaktan "ışık izi" gibi okunuyordu)
   for (const road of ROADS) {
     await tick()
-    const c = CLS[Math.min(4, Math.max(0, road.t))]
-    stroke(road.p)
-    nCtx.lineWidth = c.w * 1.3 * pxm
-    nCtx.strokeStyle = `rgba(${Math.round(c.warm * 0.05)},${Math.round(c.cool * 0.05)},0,1)`
-    nCtx.stroke()
-    nCtx.lineWidth = Math.max(1.0, c.w * 0.3 * pxm)
-    nCtx.strokeStyle = `rgba(${Math.round(c.warm * 0.3)},${Math.round(c.cool * 0.3)},0,1)`
+    const c = CLS[road.t]
+    stroke(aCtx, road.p)
+    aCtx.lineWidth = Math.max(1, c.w * pxm)
+    aCtx.strokeStyle = road.t <= 3 ? '#fff' : '#888'
+    aCtx.stroke()
+    stroke(nCtx, road.p)
+    nCtx.lineWidth = Math.max(0.8, c.w * 0.16 * pxm)
+    nCtx.strokeStyle = `rgba(${Math.round(c.warm * 0.32)},${Math.round(c.cool * 0.32)},0,1)`
     nCtx.stroke()
   }
-  // lamba havuzları: yol boyunca düzenli, küçük yuvarlak parlamalar (yerde yıldız değil, asfaltta ışık)
+  // ayrık lambalar: asfaltta küçük ışık havuzu + direk tepesinde keskin ışık noktası (yan yana sıralı, şerit değil)
+  let side = 1
   for (const road of ROADS) {
     await tick()
-    const c = CLS[Math.min(4, Math.max(0, road.t))]
-    const r = c.w * 0.5 * pxm
-    walk(road.p, c.lamp, 0, (x, z) => {
+    const c = CLS[road.t]
+    const r = Math.max(1.5, c.w * 0.75 * pxm)
+    const lc: [number, number, number] = c.cool > c.warm ? LED : SODIUM
+    walk(road.p, c.lamp, c.w * 0.5 + 0.8, (x, z) => {
       if (inStadium(x * 0.9, z * 0.9)) return
+      side = -side
       const [px, py] = toPx(x, z, NEAR)
       const g = nCtx.createRadialGradient(px, py, 0, px, py, r)
-      g.addColorStop(0, `rgba(${Math.round(c.warm * 0.4)},${Math.round(c.cool * 0.4)},0,1)`)
+      g.addColorStop(0, `rgba(${Math.round(c.warm * 0.55)},${Math.round(c.cool * 0.55)},0,1)`)
       g.addColorStop(1, 'rgba(0,0,0,1)')
       nCtx.fillStyle = g
       nCtx.fillRect(px - r, py - r, r * 2, r * 2)
+      if (side > 0 || road.t <= 1) light(x, heightAt(x, z) + (road.t <= 1 ? 9 : 6.5), z, lc, road.t <= 1 ? 2.4 : 1.7, 0.3)
     })
   }
   // saray önü ve stadyum meydanı: projektör ışığı zemine yayılır (binayı zemine oturtur)
@@ -548,7 +614,155 @@ async function generate(): Promise<WorldAssets> {
     nCtx.fillRect(px - r, py - r, r * 2, r * 2)
   }
   const nImg = nCtx.getImageData(0, 0, NEAR.res, NEAR.res)
+  const asphalt = aCtx.getImageData(0, 0, NEAR.res, NEAR.res).data
+  for (let k = 3; k < nImg.data.length; k += 4) nImg.data[k] = asphalt[k - 3]
   const near = dataTex(new Uint8Array(nImg.data.buffer), NEAR.res)
+  const onRoad = (x: number, z: number, pad = 0) => {
+    for (const [ox, oz] of pad ? [[0, 0], [pad, 0], [-pad, 0], [0, pad], [0, -pad]] : [[0, 0]]) {
+      const [px, py] = toPx(x + ox, z + oz, NEAR)
+      const ix = Math.floor(px), iy = Math.floor(py)
+      if (ix < 0 || iy < 0 || ix >= NEAR.res || iy >= NEAR.res) continue
+      if (asphalt[(iy * NEAR.res + ix) * 4] > 30) return true
+    }
+    return false
+  }
+  await idle(); sliceT = performance.now()
+
+  // ---------------------------------------------------- 6b) stadyum meydanı (plaza): açık gri taş + lamba havuzları
+  // R: taş zemin maskesi, G: lamba ışık havuzu, B: cephe dibi ışık yıkaması
+  const pCtx = makeCanvas(PLAZA.res)
+  pCtx.fillStyle = '#000'
+  pCtx.fillRect(0, 0, PLAZA.res, PLAZA.res)
+  const ring = (d: number, n = 240): P2[] => {
+    const out: P2[] = [], q = [0, 0, 0, 0]
+    for (let i = 0; i < n; i++) { ringPoint((i / n) * Math.PI * 2, d, q); out.push([q[0], q[1]]) }
+    return out
+  }
+  pCtx.fillStyle = 'rgb(255,0,0)'
+  pathPoly(pCtx, ring(PLAZA_OUT), PLAZA); pCtx.fill()
+  if (OSM.stadium.length >= 3) { pathPoly(pCtx, OSM.stadium, PLAZA); pCtx.fill() }
+  // ana caddeler meydanı keser (asfalt görünür kalsın), yaya yolları meydanın parçası
+  pCtx.globalCompositeOperation = 'destination-out'
+  pCtx.lineCap = 'round'
+  for (const road of ROADS) {
+    if (road.t > 2) continue
+    pCtx.beginPath()
+    road.p.forEach(([x, z], i) => {
+      const [px, py] = toPx(x, z, PLAZA)
+      if (i) pCtx.lineTo(px, py)
+      else pCtx.moveTo(px, py)
+    })
+    pCtx.lineWidth = (CLS[road.t].w + 3) * (PLAZA.res / PLAZA.size)
+    pCtx.strokeStyle = '#000'
+    pCtx.stroke()
+  }
+  pCtx.globalCompositeOperation = 'source-over'
+  pCtx.fillStyle = '#000'
+  pathPoly(pCtx, ring(PLAZA_IN), PLAZA); pCtx.fill()
+  const plazaMask = pCtx.getImageData(0, 0, PLAZA.res, PLAZA.res).data
+  const inPlaza = (x: number, z: number) => {
+    const [px, py] = toPx(x, z, PLAZA)
+    const ix = Math.floor(px), iy = Math.floor(py)
+    if (ix < 0 || iy < 0 || ix >= PLAZA.res || iy >= PLAZA.res) return false
+    return plazaMask[(iy * PLAZA.res + ix) * 4] > 60
+  }
+  // lambalar: cephe çevresinde iki halka + meydan içinde gevşek ızgara
+  const plazaLamps: P2[] = []
+  for (const [d, n] of [[PLAZA_IN + 13, 30], [PLAZA_OUT - 5, 36]] as const)
+    for (const [x, z] of ring(d, n)) if (inPlaza(x, z)) plazaLamps.push([x, z])
+  for (let x = -260; x <= 260; x += 26)
+    for (let z = -200; z <= 200; z += 26) {
+      if (!inPlaza(x, z)) continue
+      if (plazaLamps.some(([a, b]) => Math.hypot(a - x, b - z) < 18)) continue
+      plazaLamps.push([x, z])
+    }
+  pCtx.globalCompositeOperation = 'lighter'
+  const ppm = PLAZA.res / PLAZA.size
+  for (const [x, z] of plazaLamps) {
+    const [px, py] = toPx(x, z, PLAZA)
+    const r = 10 * ppm
+    const g = pCtx.createRadialGradient(px, py, 0, px, py, r)
+    g.addColorStop(0, 'rgba(0,220,0,1)')
+    g.addColorStop(0.3, 'rgba(0,70,0,1)')
+    g.addColorStop(1, 'rgba(0,0,0,1)')
+    pCtx.fillStyle = g
+    pCtx.fillRect(px - r, py - r, r * 2, r * 2)
+    light(x, 7.5, z, [1.0, 0.8, 0.6], 2.6, 0.42)
+  }
+  // cephe dibi: aydınlatılmış pilastrların zemine vuran sıcak ışığı
+  {
+    const r0 = ring(PLAZA_IN - 0.5, 360), r1 = ring(PLAZA_IN + 14, 360)
+    for (let i = 0; i < 360; i++) {
+      const [ax, ay] = toPx(...r0[i], PLAZA), [bx, by] = toPx(...r1[i], PLAZA)
+      const g = pCtx.createLinearGradient(ax, ay, bx, by)
+      g.addColorStop(0, 'rgba(0,0,200,1)')
+      g.addColorStop(1, 'rgba(0,0,0,1)')
+      const [cx2, cy2] = toPx(...r0[(i + 1) % 360], PLAZA), [dx2, dy2] = toPx(...r1[(i + 1) % 360], PLAZA)
+      pCtx.fillStyle = g
+      pCtx.beginPath(); pCtx.moveTo(ax, ay); pCtx.lineTo(cx2, cy2); pCtx.lineTo(dx2, dy2); pCtx.lineTo(bx, by); pCtx.closePath(); pCtx.fill()
+    }
+  }
+  const pImg = pCtx.getImageData(0, 0, PLAZA.res, PLAZA.res)
+  for (let k = 0; k < pImg.data.length; k += 4) pImg.data[k + 3] = 255
+  const plazaTex = dataTex(new Uint8Array(pImg.data.buffer), PLAZA.res)
+  const plaza = new BufferGeometry()
+  {
+    const { x0, z0, size } = PLAZA, y = PLAZA_Y
+    plaza.setAttribute('position', new BufferAttribute(new Float32Array([
+      x0, y, z0, x0, y, z0 + size, x0 + size, y, z0 + size, x0 + size, y, z0,
+    ]), 3))
+    plaza.setAttribute('normal', new BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), 3))
+    plaza.setIndex([0, 1, 2, 0, 2, 3])
+    plaza.computeBoundingSphere()
+  }
+  await idle(); sliceT = performance.now()
+
+  // ---------------------------------------------------- 6c) ağaç kütleleri (Maçka parkı, Swissotel bahçesi, saray bahçesi, boş yamaçlar)
+  // OSM'de bina/yol/meydan olmayan kara = yeşil alan varsayımı; park bölgelerinde yoğun kümeler
+  const PARKS: [number, number, number, number][] = [
+    // x, z, yarıçap, yoğunluk
+    [-380, -300, 330, 1.0], // Maçka Demokrasi Parkı vadisi
+    [-40, -215, 150, 0.95], // Swissotel bahçesi / Süleyman Seba yamacı
+    [300, -170, 150, 0.7], // Dolmabahçe Sarayı bahçeleri
+    [-250, 160, 200, 0.55], // Gümüşsuyu yamacı
+  ]
+  const tree: number[] = []
+  {
+    let n = 0
+    for (let k = 0; k < 4000 && n < TREE_MAX; k++) {
+      if ((k & 15) === 0) await tick()
+      // küme merkezi
+      const ang = rnd() * Math.PI * 2, rr = 115 + Math.pow(rnd(), 0.8) * 900
+      const cx = Math.cos(ang) * rr * 1.1, cz = Math.sin(ang) * rr
+      let park = 0
+      for (const [px, pz, pr, pd] of PARKS) park = Math.max(park, pd * (1 - smooth(pr * 0.6, pr, Math.hypot(cx - px, cz - pz))))
+      if (rnd() > 0.16 + park) continue
+      const m = Math.round(4 + rnd() * (8 + park * 18))
+      const spread = 10 + rnd() * (14 + park * 22)
+      for (let t = 0; t < m && n < TREE_MAX; t++) {
+        const x = cx + (rnd() - 0.5) * 2 * spread, z = cz + (rnd() - 0.5) * 2 * spread
+        if (inStadium(x * 0.62, z * 0.62) || !isLand(x, z) || shoreDist(x, z) < 12) continue
+        if (inBuilding(x, z) || inBuilding(x + 4, z) || inBuilding(x - 4, z) || inBuilding(x, z + 4) || inBuilding(x, z - 4)) continue
+        if (onRoad(x, z, 3.5) || inPlaza(x, z)) continue
+        const rad = 2.6 + rnd() * 3.4 + park * 1.2
+        tree.push(x, heightAt(x, z) + rad * (0.9 + rnd() * 0.5), z, rad, 0.75 + rnd() * 0.45, rnd())
+        n++
+      }
+    }
+  }
+  const trees = new InstancedBufferGeometry()
+  {
+    const ico = new IcosahedronGeometry(1, 0)
+    trees.setAttribute('position', ico.getAttribute('position'))
+    trees.setAttribute('normal', ico.getAttribute('normal'))
+    const data = new Float32Array(tree)
+    const ib = new InstancedInterleavedBuffer(data, 6)
+    trees.setAttribute('aTree', new InterleavedBufferAttribute(ib, 4, 0))
+    trees.setAttribute('aTree2', new InterleavedBufferAttribute(ib, 2, 4))
+    trees.instanceCount = tree.length / 6
+    trees.boundingSphere = new Sphere(new Vector3(0, 0, 0), 1400)
+    ico.dispose()
+  }
   await idle(); sliceT = performance.now()
 
   // ---------------------------------------------------- 7) geometriler
@@ -568,7 +782,57 @@ async function generate(): Promise<WorldAssets> {
   await idle(); sliceT = performance.now()
 
   const ground = await buildGround(isLand, heightAt)
-  return { ground, buildings, lights, map, near }
+  return { ground, buildings, lights, trees, plaza, map, near, plazaTex }
+}
+
+/** RGBA verisinin G (+0.5·B) kanalını 256²'ye küçültüp 3× kutu bulanıklığıyla (~gauss σ≈110 m) A kanalına yazar */
+async function blurToAlpha(d: Uint8ClampedArray, res: number, small = 256, radius = 3) {
+  const f = res / small
+  let a = new Float32Array(small * small), b = new Float32Array(small * small)
+  for (let j = 0; j < small; j++) {
+    await tick()
+    for (let i = 0; i < small; i++) {
+      let sum = 0
+      for (let y = 0; y < f; y += 2)
+        for (let x = 0; x < f; x += 2) {
+          const k = ((j * f + y) * res + i * f + x) * 4
+          sum += d[k + 1] + 0.5 * d[k + 2]
+        }
+      a[j * small + i] = sum
+    }
+  }
+  const win = radius * 2 + 1
+  for (let pass = 0; pass < 6; pass++) {
+    const hor = (pass & 1) === 0
+    for (let l = 0; l < small; l++) {
+      let acc = 0
+      const at = (t: number) => {
+        const c = Math.min(small - 1, Math.max(0, t))
+        return hor ? a[l * small + c] : a[c * small + l]
+      }
+      for (let t = -radius; t <= radius; t++) acc += at(t)
+      for (let t = 0; t < small; t++) {
+        if (hor) b[l * small + t] = acc / win
+        else b[t * small + l] = acc / win
+        acc += at(t + radius + 1) - at(t - radius)
+      }
+    }
+    ;[a, b] = [b, a]
+  }
+  let max = 1e-6
+  for (const v of a) max = Math.max(max, v)
+  for (let y = 0; y < res; y++) {
+    if ((y & 31) === 0) await tick()
+    const fy = Math.min(small - 1.001, Math.max(0, (y + 0.5) / f - 0.5))
+    const j = Math.floor(fy), v = fy - j
+    for (let x = 0; x < res; x++) {
+      const fx = Math.min(small - 1.001, Math.max(0, (x + 0.5) / f - 0.5))
+      const i = Math.floor(fx), u = fx - i
+      const k = j * small + i
+      const s = (a[k] * (1 - u) + a[k + 1] * u) * (1 - v) + (a[k + small] * (1 - u) + a[k + small + 1] * u) * v
+      d[(y * res + x) * 4 + 3] = Math.round(255 * Math.pow(s / max, 0.7))
+    }
+  }
 }
 
 function dataTex(data: Uint8Array, res: number) {
@@ -623,7 +887,52 @@ async function buildGround(isLand: (x: number, z: number) => boolean, heightAt: 
 
 // ---------------------------------------------------------------- dışa açılan
 let pending: Promise<WorldAssets> | null = null
-/** tek seferlik (StrictMode çift mount'ta tekrar üretmez), boşta aşamalı üretim */
-export function loadWorld() {
-  return (pending ??= idle().then(generate))
+let users = 0
+let releaseTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Tek seferlik (StrictMode çift mount'ta tekrar üretmez), boşta aşamalı üretim.
+ * Hata: console.warn + 1 kez yeniden dene; yine başarısızsa önbellek sıfırlanır ve Promise reddedilir
+ * (World sade çevreye düşer; sonraki mount yeniden dener).
+ */
+export function loadWorld(): Promise<WorldAssets> {
+  if (!pending) {
+    const run = () => idle().then(generate)
+    const p: Promise<WorldAssets> = run().catch((e: unknown) => {
+      console.warn('[world] çevre üretimi başarısız, 1 kez yeniden deneniyor', e)
+      return run()
+    })
+    p.catch((e: unknown) => {
+      console.warn('[world] çevre üretilemedi; sade çevre kullanılıyor', e)
+      if (pending === p) pending = null
+    })
+    pending = p
+  }
+  return pending
+}
+
+/** World mount: önbelleği kullanmaya başla (sahiplik sayacı) */
+export function acquireWorld(): Promise<WorldAssets> {
+  users++
+  if (releaseTimer !== undefined) { clearTimeout(releaseTimer); releaseTimer = undefined }
+  return loadWorld()
+}
+
+/**
+ * World unmount: son tüketici ayrılınca GPU kaynakları (2×2048² DataTexture, geometriler) bırakılır.
+ * Kısa gecikme: StrictMode / HMR'de hemen yeniden mount olursa üretim tekrarlanmaz.
+ */
+export function releaseWorld() {
+  users = Math.max(0, users - 1)
+  if (users > 0 || releaseTimer !== undefined) return
+  releaseTimer = setTimeout(() => {
+    releaseTimer = undefined
+    if (users > 0 || !pending) return
+    const p = pending
+    pending = null
+    p.then((w) => {
+      for (const g of [w.ground, w.buildings, w.lights, w.trees, w.plaza]) g.dispose()
+      for (const t of [w.map, w.near, w.plazaTex]) t.dispose()
+    }).catch(() => {})
+  }, 500)
 }

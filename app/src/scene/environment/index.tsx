@@ -3,15 +3,16 @@
  * şehir ışıkları, köprü, saray; stadyum projektörleri ve prosedürel env map.
  * İlk kare yalnız gökyüzü + ışıklarla gelir; çevre geometrisi boşta aşamalı üretilir (geo.ts loadWorld)
  * ve ~0.9 sn'de gökyüzü renginden belirir.
- * Çevre draw call: gök 1 + zemin 1 + su 1 + binalar 1 + ışık noktaları 1 = 5.
+ * Çevre draw call: gök 1 + zemin 1 + su 1 + binalar 1 + meydan 1 + ağaçlar 1 + ışık noktaları 1 = 7.
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { AdditiveBlending, BackSide, Mesh, Object3D, PMREMGenerator, Scene, ShaderMaterial, SphereGeometry, Vector3 } from 'three'
-import { loadWorld, MAP, NEAR, type WorldAssets } from './geo'
+import { acquireWorld, MAP, NEAR, PLAZA, releaseWorld, type WorldAssets } from './geo'
 import { WATER_MARCH } from './quality'
 import {
-  buildingFrag, buildingVert, envFrag, groundFrag, lightsFrag, lightsVert, skyFrag, skyVert, waterFrag, worldVert,
+  buildingFrag, buildingVert, envFrag, groundFrag, lightsFrag, lightsVert, plazaFrag, skyFrag, skyVert, treeFrag, treeVert,
+  waterFrag, worldVert,
 } from './shaders'
 
 export { QUALITY } from './quality'
@@ -22,19 +23,31 @@ const WATER_DEFINES = {
   WATER_STEPS: WATER_MARCH.steps,
   WATER_GROW: WATER_MARCH.grow.toFixed(3),
   WATER_FIRST: WATER_MARCH.first.toFixed(2),
+  /** ışın erişimi (m): ilk adım geometrik dizisinin toplamı */
+  WATER_REACH: (WATER_MARCH.first * (WATER_MARCH.grow ** WATER_MARCH.steps - 1) / (WATER_MARCH.grow - 1)).toFixed(1),
 }
 const FADE_S = 0.9
 
 export function World() {
   const [a, setA] = useState<WorldAssets | null>(null)
+  const [failed, setFailed] = useState(false)
   const gl = useThree((s) => s.gl)
   const scene = useThree((s) => s.scene)
 
+  // önbellek sahipliği: son World unmount'ta dokular/geometriler bırakılır (geo.ts releaseWorld)
   useEffect(() => {
     let alive = true
-    loadWorld().then((w) => { if (alive) setA(w) })
-    return () => { alive = false }
-  }, [])
+    acquireWorld().then(
+      (w) => {
+        if (!alive) return
+        const aniso = Math.min(8, gl.capabilities.getMaxAnisotropy())
+        for (const t of [w.near, w.plazaTex]) if (t.anisotropy !== aniso) { t.anisotropy = aniso; t.needsUpdate = true }
+        setA(w)
+      },
+      () => { if (alive) setFailed(true) }, // uyarı geo.ts'te; sade çevre (gök + ışıklar + koyu zemin)
+    )
+    return () => { alive = false; releaseWorld() }
+  }, [gl])
 
   // geliştirme: sabit kamera ile görsel kontrol için store'a erişim
   const get = useThree((s) => s.get)
@@ -49,16 +62,20 @@ export function World() {
     uMinPx: { value: 1.5 },
     uMap: { value: null as WorldAssets['map'] | null },
     uNear: { value: null as WorldAssets['near'] | null },
+    uPlaza: { value: null as WorldAssets['plazaTex'] | null },
     uMapB: { value: new Vector3(MAP.x0, MAP.z0, MAP.size) },
     uNearB: { value: new Vector3(NEAR.x0, NEAR.z0, NEAR.size) },
+    uPlazaB: { value: new Vector3(PLAZA.x0, PLAZA.z0, PLAZA.size) },
   }), [])
-  if (a) { shared.uMap.value = a.map; shared.uNear.value = a.near }
+  if (a) { shared.uMap.value = a.map; shared.uNear.value = a.near; shared.uPlaza.value = a.plazaTex }
 
   // malzemeler elle kurulur: uniform nesnesi tüm malzemelerde ORTAK kalmalı (zaman / fade tek yerden)
   const mats = useMemo(() => ({
     ground: new ShaderMaterial({ vertexShader: worldVert, fragmentShader: groundFrag, uniforms: shared }),
     water: new ShaderMaterial({ vertexShader: worldVert, fragmentShader: waterFrag, uniforms: shared, defines: WATER_DEFINES }),
     buildings: new ShaderMaterial({ vertexShader: buildingVert, fragmentShader: buildingFrag, uniforms: shared }),
+    plaza: new ShaderMaterial({ vertexShader: worldVert, fragmentShader: plazaFrag, uniforms: shared, transparent: true }),
+    trees: new ShaderMaterial({ vertexShader: treeVert, fragmentShader: treeFrag, uniforms: shared }),
     lights: new ShaderMaterial({
       vertexShader: lightsVert, fragmentShader: lightsFrag, uniforms: shared,
       transparent: true, depthWrite: false, blending: AdditiveBlending,
@@ -93,7 +110,7 @@ export function World() {
   })
 
   return <>
-    <hemisphereLight args={['#3a4868', '#0d0a08', 0.8]} />
+    <hemisphereLight args={['#3a4c70', '#0b0c10', 0.8]} />
     <primitive object={PITCH_TARGET} />
     {([-1, 1] as const).flatMap((x) => ([-1, 1] as const).map((z) => (
       <spotLight key={`${x}:${z}`} position={[x * 34, 150, z * 24]} target={PITCH_TARGET} color="#e6eeff"
@@ -105,12 +122,20 @@ export function World() {
       <shaderMaterial side={BackSide} depthWrite={false} vertexShader={skyVert} fragmentShader={skyFrag} />
     </mesh>
 
+    {failed && !a && (
+      <mesh rotation-x={-Math.PI / 2} position={[0, -0.2, 0]}>
+        <circleGeometry args={[3000, 48]} />
+        <meshBasicMaterial color="#05080d" />
+      </mesh>
+    )}
     {a && <>
       <mesh geometry={a.ground} material={mats.ground} />
       <mesh rotation-x={-Math.PI / 2} position={[MAP.x0 + MAP.size / 2, 0, MAP.z0 + MAP.size / 2]} material={mats.water}>
         <planeGeometry args={[MAP.size, MAP.size]} />
       </mesh>
       <mesh geometry={a.buildings} material={mats.buildings} />
+      <mesh geometry={a.plaza} material={mats.plaza} />
+      <mesh geometry={a.trees} material={mats.trees} />
       <points geometry={a.lights} material={mats.lights} frustumCulled={false} />
     </>}
   </>

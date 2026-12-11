@@ -70,3 +70,11 @@ Yeni sözleşmeler:
 - A ekibi ek API: `getBlockAtAngle(angleRad, tier): string | null` (çatı/kase üzerinden hover için).
 - Store: `notice` + `notify(text)` (dolu koltuk vb.), selectBlock/selectSeat faz kontrolü yapıyor.
 - Overview'da çatı yarı saydam/x-ray (A), seatmap/block fazında çatı gizli (A zaten yapıyor).
+
+## Tur 3 — son cila (2026-12-11)
+Raporlar: `reviews/yazilim-2.md`, `reviews/musteri-2.md`, `reviews/kalite-2.md`.
+Yeni sözleşmeler:
+- A: seatmap'te dolu koltuğa hover edildiğinde de `hoverSeat(ref)` çağrılır (UI "Satılmış" kartı gösterir); tıklama hâlâ notify.
+- A: overview'da hover edilen bloğun üstünde 3B blok numarası etiketi (A çizer).
+- D: "Kişi sayısı" 1–4 → seçili koltuktan başlayarak aynı sırada yan yana müsait koltuklar `isSeatSold` ile UI'da hesaplanır, toplam tutar gösterilir. Store değişmez (selectedSeat = ilk koltuk).
+- Görüş etiketi tek kaynak: `getSeatInfo().viewAngleDeg` → UI'daki tüm etiketler (mini harita dahil) aynı fonksiyondan.

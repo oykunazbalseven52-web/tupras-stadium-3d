@@ -4,7 +4,7 @@ import { BufferAttribute, CanvasTexture, Color, DoubleSide, MeshBasicMaterial, S
 import { getBlock } from '../../data/blocks'
 import { useStore } from '../../store'
 import { GB, beam, evenThetas, lin, orientedBox, rp, sweep, type RGB, type V3 } from './build'
-import { FACADE, ROOF, arcTable, phaseToTheta, roofOuterY, roofPlan, roofYt, thetaAtLength } from './layout'
+import { FACADE, OPENING, ROOF, arcTable, phaseToTheta, pointToRing, roofInnerY, roofOuterY, roofPlan, roofY, roofYt, thetaAtLength } from './layout'
 import { emissiveVC, litVC, litVCFill, membraneMaterial } from './materials'
 import { noRaycast } from './Bowl'
 
@@ -41,7 +41,8 @@ function ringStrip(gb: GB, t: number, y0: number, y1: number, col: RGB, t1 = t, 
 function buildRoof() {
   const steel = new GB()
   const inner = new GB()
-  const emis = new GB()
+  const emis = new GB() // dış halka ışık çizgisi + projektörler (her fazda)
+  const rings = new GB() // iç kenar LED bantları (overview'da söner: sürekli neon halka yok)
   const o = ROOF.outerD
   const hh = ROOF.ringH / 2
   // dış basınç halkası (koyu çelik), dalgalı
@@ -62,14 +63,14 @@ function buildRoof() {
       [o + 0.93, Y + hh - 0.45],
       [o + 0.93, Y + hh - 0.2],
     ]
-  }, LED)
+  }, [LED[0] * 2.6, LED[1] * 2.6, LED[2] * 2.6]) // overview'da emis ×~0.2 → ince ışık çizgisi kalır
 
   // iç kenar: bakım yolu / çekme halkası kutusu (açık krem çelik) + LED bantları
   ringStrip(inner, 1, -2.0, 0.3, STEEL_LIGHT)
   ringStrip(inner, 1, -2.0, -2.0, STEEL_LIGHT, 0.955)
   ringStrip(inner, 0.955, -2.0, 0.0, STEEL_LIGHT)
-  ringStrip(emis, 1.004, -1.95, -1.5, LED)
-  ringStrip(emis, 1.004, 0.32, 0.32, LED, 0.985)
+  ringStrip(rings, 1.004, -1.95, -1.5, LED)
+  ringStrip(rings, 1.004, 0.32, 0.32, LED, 0.985)
 
   // 82 kolon + 82 radyal kafes kiriş (üst/alt başlık + diyagonaller)
   const { thetas } = evenThetas(o, ROOF.columns, 0)
@@ -95,12 +96,15 @@ function buildRoof() {
   for (const t of [0.25, 0.5, 0.75]) ringStrip(inner, t, -0.85, -0.3, STEEL_LIGHT)
 
   // projektörler: iç kenar altında, sahaya dönük
-  const NF = 150
+  // 48 küme × 3 lamba: uzaktan ayrık noktalar okunur (sürekli halka değil)
+  const NF = 48
   for (let i = 0; i < NF; i++) {
-    const th = ((i + 0.5) / NF) * TAU
-    const p = mp(th, 0.985, -2.4)
-    const l = Math.hypot(p[0], p[2]) || 1
-    orientedBox(emis, p[0], p[1], p[2], -p[0] / l, -p[2] / l, 0.8, 0.42, 0.5, FLOOD)
+    for (let q = -1; q <= 1; q++) {
+      const th = ((i + 0.5) / NF) * TAU + q * 0.0062
+      const p = mp(th, 0.985, -2.4)
+      const l = Math.hypot(p[0], p[2]) || 1
+      orientedBox(emis, p[0], p[1], p[2], -p[0] / l, -p[2] / l, 0.8, 0.42, 0.5, FLOOD)
+    }
   }
 
   // membran: 82 radyal şerit × 4 yastık (PTFE). uv = (s, t); aTheta = θ
@@ -151,7 +155,7 @@ function buildRoof() {
     }
     memG.computeVertexNormals()
   }
-  return { steel: steel.build(), inner: inner.build(), emis: emis.build(false), membrane: memG }
+  return { steel: steel.build(), inner: inner.build(), emis: emis.build(false), rings: rings.build(false), membrane: memG }
 }
 
 function canvasTex(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) {
@@ -257,6 +261,45 @@ function buildScoreboards(steel: GB) {
   return { geo: gb.build(false), mat }
 }
 
+// ---------- kamera → çatı görünürlüğü (modül kapsamı: kare başına closure/allocation yok) ----------
+const smooth = (e0: number, e1: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)))
+  return t * t * (3 - 2 * t)
+}
+/** v → t üstel yaklaşım; çok yakınsa tam t */
+function approach(v: number, t: number, k: number) {
+  const n = v + (t - v) * k
+  return Math.abs(n - t) < 0.002 ? t : n
+}
+const _ring = [0, 0]
+const _cf = [0, 0, 0]
+const ROOF_TOP = 37
+/**
+ * out = [h, low, far]
+ *  h: kamera y − kameranın üstündeki/altındaki çatı kotu (açıklık içinde: iç kenar kotu)
+ *  low: kamera çatının altında ve membranı kesmiyor (koltuk görünümü, açıklıktan iniş) → 1
+ *  far: kamera stadyumdan uzak ve çatı üstünde (overview yörüngesi ≥140 m) → 1
+ */
+function roofCamFactors(x: number, y: number, z: number, out: number[]) {
+  pointToRing(x, z, _ring)
+  const th = _ring[0]
+  const d = _ring[1]
+  const e = Math.pow(Math.pow(Math.abs(x) / OPENING.a, OPENING.n) + Math.pow(Math.abs(z) / OPENING.b, OPENING.n), 1 / OPENING.n)
+  const inOpen = e < 1
+  let roofH: number
+  if (inOpen) roofH = roofInnerY(th) - 2
+  else if (d > ROOF.outerD + 2) roofH = d > ROOF.outerD + 30 ? -1e3 : roofOuterY(th) + ROOF.ringH / 2
+  else roofH = roofY(th, d)
+  const h = y - roofH
+  out[0] = h
+  const depthIn = (1 - e) * OPENING.b
+  // açıklık dışında: çatının belirgin altında → 1; açıklık içinde: çatı kotunun altında ve (kenardan uzak ya da çok aşağıda)
+  out[1] = inOpen ? smooth(4, -1, h) * Math.max(smooth(2, 10, depthIn), smooth(-1.5, -5, h)) : smooth(-0.8, -4.5, h)
+  const dist = Math.hypot(x, y - 10, z)
+  out[2] = smooth(70, 140, dist) * smooth(ROOF_TOP - 2, ROOF_TOP + 14, y)
+  return out
+}
+
 export function Roof() {
   const r = useMemo(() => {
     const g = buildRoof()
@@ -267,7 +310,9 @@ export function Roof() {
     inner.transparent = true
     const emis = emissiveVC()
     emis.transparent = true
-    return { ...g, membrane: g.membrane, mMem: membrane, mInner: inner, mSteel: litVC(0.55, 0.4), mEmis: emis, name: buildName(), score, scoreSteel: scoreSteel.build() }
+    const rings = emissiveVC()
+    rings.transparent = true
+    return { ...g, membrane: g.membrane, mMem: membrane, mInner: inner, mSteel: litVC(0.55, 0.4), mEmis: emis, mRings: rings, name: buildName(), score, scoreSteel: scoreSteel.build() }
   }, [])
   useEffect(
     () => () => {
@@ -280,13 +325,18 @@ export function Roof() {
   useFrame((state, dt) => {
     const st = useStore.getState()
     const ph = st.phase
-    const k = 1 - Math.exp(-dt * 4)
+    const k = 1 - Math.exp(-dt * 5)
     const u = r.mMem.userData.u
-    // faz hedefleri: seatmap/blok → tamamen gizli (alt yüz dahil); overview → x-ray; diğer → opak
-    let opT = ph === 'seatmap' || ph === 'block' || (ph === 'seat' && st.transitioning) ? 0 : 1
-    // seatmap → overview dönüşünde kamera çatı kotunu geçene kadar gizli kalsın (clipping yok)
-    if (ph === 'overview' && st.transitioning) opT *= Math.min(1, Math.max(0, (state.camera.position.y - 40) / 14))
-    const xrT = ph === 'overview' ? 1 : 0
+    const cam = state.camera.position
+    roofCamFactors(cam.x, cam.y, cam.z, _cf)
+    const h = _cf[0]
+    const low = _cf[1]
+    const far = _cf[2]
+    // opaklık = f(kamera): çatının altındaysa (koltuk) opak; açıklığın içinde ve çatı kotunda/altındaysa görünür;
+    // overview'da uzaklaştıkça (x-ray). Kamera membran kotunu geçerken (|h| küçük, açıklık dışı) daima 0 → perde/clipping yok.
+    const opT = ph === 'intro' ? 1 : Math.max(low, ph === 'overview' ? far : 0)
+    // x-ray: kamera çatı üstündeyken (overview/seatmap); altındaysa opak alt yüz
+    const xrT = ph === 'overview' || ph === 'seatmap' || ph === 'block' ? smooth(-2, 4, h) : 0
     const hb = ph === 'overview' && st.hoveredBlockId ? getBlock(st.hoveredBlockId) : undefined
     if (hb) {
       if (u.uHoverAmt.value < 0.02 || u.uHover0.value !== hb.angleStart) {
@@ -294,27 +344,29 @@ export function Roof() {
         u.uHoverSpan.value = hb.angleEnd - hb.angleStart
       }
     }
-    const step = (v: number, t: number, kk = k) => {
-      const n = v + (t - v) * kk
-      return Math.abs(n - t) < 0.002 ? t : n
-    }
-    u.uOpacity.value = step(u.uOpacity.value, opT)
-    u.uXray.value = step(u.uXray.value, xrT)
-    u.uHoverAmt.value = step(u.uHoverAmt.value, hb ? 1 : 0, 1 - Math.exp(-dt * 10))
+    u.uOpacity.value = approach(u.uOpacity.value, opT, k)
+    u.uXray.value = approach(u.uXray.value, xrT, k)
+    u.uHoverAmt.value = approach(u.uHoverAmt.value, hb ? 1 : 0, 1 - Math.exp(-dt * 10))
     const op = u.uOpacity.value
+    const xr = u.uXray.value
     const m = r.mMem
     m.opacity = op
-    m.depthWrite = op > 0.98 && u.uXray.value < 0.02
+    m.depthWrite = op > 0.98 && xr < 0.02
     m.visible = op > 0.001
-    const io = op * (1 - 0.82 * u.uXray.value)
+    // iç kafes: x-ray'de ince, soluk
+    const io = op * (1 - 0.68 * xr)
     r.mInner.opacity = io
     r.mInner.depthWrite = io > 0.98
     r.mInner.visible = io > 0.001
-    // overview'da (tepeden) projektör halkası parlamasın; koltuk görünümünde tam parlak (bloom)
-    r.mEmis.color.setScalar(1 - 0.55 * u.uXray.value)
+    // projektörler: koltuk görünümünde tam (bloom); overview'da küçük sıcak beyaz noktalar
+    r.mEmis.color.setRGB(1 - 0.8 * xr, 1 - 0.82 * xr, 1 - 0.86 * xr)
     r.mEmis.opacity = op
     r.mEmis.depthWrite = op > 0.98
     r.mEmis.visible = op > 0.001
+    // iç kenar LED bantları: x-ray'de tamamen söner (sürekli neon halka yok)
+    const ro = op * (1 - xr)
+    r.mRings.opacity = ro
+    r.mRings.visible = ro > 0.01
     r.score.mat.visible = op > 0.5
   })
 
@@ -326,6 +378,7 @@ export function Roof() {
       <mesh geometry={r.scoreSteel} material={r.mSteel} raycast={noRaycast} />
       <mesh geometry={r.score.geo} material={r.score.mat} raycast={noRaycast} />
       <mesh geometry={r.emis} material={r.mEmis} raycast={noRaycast} />
+      <mesh geometry={r.rings} material={r.mRings} raycast={noRaycast} />
       <mesh geometry={r.name.geo} material={r.name.mat} raycast={noRaycast} renderOrder={4} />
     </group>
   )

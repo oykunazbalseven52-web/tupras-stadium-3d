@@ -6,8 +6,9 @@
 
 const common = /* glsl */ `
 /** ufuk pusu rengi — uzak arazi bu renge karışır; gök ufku bunun üstüne şehir ışığı bandı ekler */
-const vec3 HAZE = vec3(0.028, 0.024, 0.026);
-const vec3 ZENITH = vec3(0.0006, 0.0010, 0.0034);
+// gece İstanbul mavi saati: zenit derin lacivert, ufuk petrol/lacivert; şehir ışığı yalnız ince sıcak bant
+const vec3 HAZE = vec3(0.0080, 0.0140, 0.0230);
+const vec3 ZENITH = vec3(0.0018, 0.0036, 0.0115);
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vnoise(vec2 p){
   vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -16,11 +17,11 @@ float vnoise(vec2 p){
 float hazeAmt(float d){ float k = d * 0.000215; return 1.0 - exp(-k*k*1.35 - d*0.00003); }
 vec3 skyColor(vec3 d){
   float h = d.y;
-  vec3 c = mix(HAZE, ZENITH, smoothstep(-0.01, 0.30, h));
-  // şehir ışığı pus bandı: ufka yapışık sodyum turuncusu + daha geniş sönük kubbe
+  vec3 c = mix(HAZE, ZENITH, smoothstep(-0.01, 0.34, h));
+  // şehir ışığı pusu: ufka yapışık ince sodyum bandı + çok sönük soğuk kubbe (kahverengi pus yok)
   float hh = max(h, 0.0);
-  c += vec3(0.090, 0.048, 0.020) * exp(-hh * 28.0);
-  c += vec3(0.016, 0.012, 0.012) * exp(-hh * 6.0);
+  c += vec3(0.040, 0.017, 0.006) * exp(-hh * 70.0);
+  c += vec3(0.0030, 0.0042, 0.0062) * exp(-hh * 7.0);
   return c;
 }
 `
@@ -48,8 +49,8 @@ varying vec3 vDir;
 void main(){
   vec3 d = normalize(vDir);
   vec3 c = skyColor(d);
-  c += vec3(0.9, 0.5, 0.22) * 0.06 * exp(-abs(d.y + 0.02) * 30.0);
-  if (d.y < -0.05) c = vec3(0.006, 0.005, 0.005) + vec3(0.06,0.035,0.016) * exp(d.y * 6.0);
+  c += vec3(0.9, 0.5, 0.22) * 0.04 * exp(-abs(d.y + 0.02) * 30.0);
+  if (d.y < -0.05) c = vec3(0.004, 0.0048, 0.0065) + vec3(0.04, 0.022, 0.010) * exp(d.y * 6.0);
   gl_FragColor = vec4(c, 1.0);
 }`
 
@@ -72,15 +73,16 @@ void main(){
   vec3 col = vec3(0.0042, 0.0046, 0.0056) * (0.55 + 0.45 * vN.y);
   // ağaçlık / park dokusu (çok hafif)
   col *= 0.75 + 0.5 * vnoise(vWorld.xz * 0.08);
-  // uzak şehir zemini: ışık yoğunluğundan çok yumuşak (mip) ışıma — leke değil, sis gibi
-  float city = texture2D(uMap, muv, 4.0).g;
-  col += vec3(1.0, 0.52, 0.22) * city * 0.05;
-  // yakın: OSM yollarından ince sokak ışık hatları (R sodyum, G LED, B saray önü)
+  // uzak şehir zemini: önceden bulanıklaştırılmış ışıma (A) — leke/blok değil, sis gibi
+  col += vec3(1.0, 0.6, 0.32) * m.a * 0.010;
+  // yakın: OSM yollarından ince sokak ışık hatları (R sodyum, G LED, B saray önü) + asfalt (A)
   vec2 nuv = (vWorld.xz - uNearB.xy) / uNearB.z;
   float inNear = step(0.0, nuv.x) * step(nuv.x, 1.0) * step(0.0, nuv.y) * step(nuv.y, 1.0);
   float edge = smoothstep(0.0, 0.06, min(min(nuv.x, 1.0 - nuv.x), min(nuv.y, 1.0 - nuv.y)));
-  vec3 r = texture2D(uNear, nuv).rgb * inNear * edge;
-  col += vec3(1.0, 0.44, 0.13) * r.r * 0.32 + vec3(0.62, 0.74, 1.0) * r.g * 0.28 + vec3(1.0, 0.6, 0.3) * r.b * 0.22;
+  vec4 nt = texture2D(uNear, nuv) * inNear * edge;
+  vec3 r = nt.rgb;
+  col = mix(col, vec3(0.0105, 0.0105, 0.0110), nt.a);
+  col += vec3(1.0, 0.46, 0.15) * r.r * 0.42 + vec3(0.62, 0.74, 1.0) * r.g * 0.36 + vec3(1.0, 0.6, 0.3) * r.b * 0.22;
   // stadyum ışığının çevreye taşması: yalnız kase dışında, yumuşak soğuk-beyaz
   float e = length(vWorld.xz / vec2(118.0, 92.0));
   float halo = smoothstep(0.97, 1.3, e) * exp(-(e - 1.0) * 1.5);
@@ -117,9 +119,11 @@ void main(){
   float ndv = max(dot(n, V), 0.0);
   float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
   vec3 R = reflect(-V, n);
-  R.y = abs(R.y);
+  // ufka yapışık sodyum bandını sıyırarak yansıt (dalgalı su bandı dağıtır) → su kahverengi değil lacivert-petrol
+  R.y = max(abs(R.y), 0.022);
   // gece göğü + şehir pus bandı yansıması: su asla saf siyah olmaz
-  vec3 col = vec3(0.0030, 0.0042, 0.0062) + skyColor(R) * (0.10 + fres * 0.95);
+  // koyu lacivert-petrol su gövdesi
+  vec3 col = vec3(0.0012, 0.0030, 0.0046) + skyColor(R) * (0.10 + fres * 0.95);
 
   // karşı kıyı ışıklarının uzun titrek yansıma şeritleri:
   // kameradan bu noktaya gelen yatay ışını kıyıya (veya köprüye) kadar izle, oradaki ışığı örnekle
@@ -127,7 +131,9 @@ void main(){
   float wob = (vnoise(p * 0.035 + vec2(t * 0.25, -t * 0.18)) - 0.5) * 0.012 + g.x * 0.03;
   float cw = cos(wob), sw = sin(wob);
   dir = vec2(dir.x * cw - dir.y * sw, dir.x * sw + dir.y * cw);
-  float tt = 2.0, st = WATER_FIRST, hit = -1.0;
+  // piksel başına titreşimli başlangıç (interleaved gradient noise): adım bantlaşmasını kırar
+  float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float tt = 2.0 + WATER_FIRST * ign, st = WATER_FIRST, hit = -1.0;
   for (int i = 0; i < WATER_STEPS; i++) {
     tt += st; st *= WATER_GROW;
     if (land(p + dir * tt) > 0.3) { hit = tt; break; }
@@ -138,17 +144,35 @@ void main(){
     vec2 h = p + dir * b;
     vec2 uv = (h - uMapB.xy) / uMapB.z;
     vec2 du = dir / uMapB.z;
-    float L = textureLod(uMap, uv + du * 2.5, 0.0).b + 0.6 * textureLod(uMap, uv + du * 9.0, 0.0).b;
-    // geniş, yumuşak ışıma (karşı yakanın genel ışığı suya vurur)
-    float wash = textureLod(uMap, uv + du * 30.0, 5.0).b * 2.0 + textureLod(uMap, uv + du * 60.0, 6.0).g * 1.5;
-    float fall = exp(-b / 600.0) * smoothstep(0.0, 10.0, b);
+    // kıyıyı sıyırarak geçen ışınlar (kıyının bittiği teğet doğrultu) sönümlenir: ekranda keskin dikey kesik olmasın
+    vec2 sideV = vec2(-dir.y, dir.x) * (14.0 / uMapB.z);
+    vec2 nrm = vec2(textureLod(uMap, uv + sideV, 1.0).r - textureLod(uMap, uv - sideV, 1.0).r,
+                    textureLod(uMap, uv + du * 14.0, 1.0).r - textureLod(uMap, uv - du * 14.0, 1.0).r);
+    float graze = smoothstep(0.08, 0.45, abs(nrm.y) / (length(nrm) + 1e-3));
+    // kaynak: kıyıdan içeri birkaç örnek, 1. mip (≈12 m) → texel blokları yok
+    float L = textureLod(uMap, uv + du * 3.0, 0.6).b * 0.45
+            + textureLod(uMap, uv + du * 9.0, 0.8).b * 0.35
+            + textureLod(uMap, uv + du * 18.0, 1.4).b * 0.30;
+    L *= 1.5;
+    // geniş, yumuşak ışıma (CPU'da bulanıklaştırılmış A kanalı)
+    float wash = textureLod(uMap, uv + du * 40.0, 0.0).a;
+    // erişim sınırına yumuşak sönüm (keskin kesik çizgi olmasın)
+    float fall = graze * exp(-b / 650.0) * smoothstep(0.0, 10.0, b) * (1.0 - smoothstep(WATER_REACH * 0.55, WATER_REACH, b));
+    // uzun titrek şerit: görüş ışını boyunca ince kırılma (ekranda yatay dalga parıltıları), yanlamasına sürekli
     vec2 side = vec2(-dir.y, dir.x);
-    float chop = vnoise(vec2(dot(p, dir) * 0.11 - t * 1.1, dot(p, side) * 0.22 + t * 0.2));
-    float chop2 = vnoise(vec2(dot(p, dir) * 0.31 + t * 0.7, dot(p, side) * 0.5 - t * 0.3));
-    chop = smoothstep(0.38, 0.9, chop) * (0.35 + 0.65 * chop2);
-    vec3 tint = mix(vec3(1.0, 0.55, 0.22), vec3(0.75, 0.85, 1.0), step(0.86, hash(floor(h / 9.0))));
-    col += tint * L * fall * chop * 3.0;
-    col += vec3(1.0, 0.55, 0.25) * wash * exp(-b / 1400.0) * (0.35 + 0.65 * chop) * 0.05;
+    float al = dot(p, dir), sd = dot(p, side);
+    // yanlamasına da kırık: kamera çevresinde düzenli halkalar (plak çizgisi) yerine kısa parıltı tireleri
+    float r1 = vnoise(vec2(al * 0.42 - t * 1.5, sd * 0.32 + t * 0.08));
+    float r2 = vnoise(vec2(al * 1.1 + t * 2.1, sd * 0.75 - t * 0.25));
+    float chopHF = smoothstep(0.32, 0.86, r1 * 0.62 + r2 * 0.38 + g.x * 0.5);
+    // mesafeyle antialias: frekans piksel ayak izini aşınca ortalamaya geç (kum gibi titreşme yok)
+    // uzakta: ışık sütunları yanlamasına ayrık (dikey şeritler), boyuna çok yavaş değişir — düz "ışık perdesi" değil
+    float fw = fwidth(al) * 1.1;
+    float cols = smoothstep(0.38, 0.82, vnoise(vec2(sd * 0.13 + t * 0.04, al * 0.006 - t * 0.12)));
+    float chop = mix(chopHF, cols * 0.34 + 0.03, smoothstep(0.35, 1.2, fw));
+    vec3 tint = mix(vec3(1.0, 0.58, 0.26), vec3(0.78, 0.86, 1.0), step(0.86, hash(floor(h / 9.0))));
+    col += tint * L * fall * chop * 2.4;
+    col += vec3(1.0, 0.58, 0.28) * wash * graze * exp(-b / 1500.0) * (0.35 + 0.65 * chop) * 0.018 * smoothstep(0.0, 40.0, b);
   }
   col = mix(col, HAZE, hazeAmt(dist));
   col = mix(skyColor(-V), col, uFade);
@@ -303,4 +327,78 @@ void main(){
   vec3 c = vColor * (core + halo);
   if (core + halo < 0.004) discard;
   gl_FragColor = vec4(c, 1.0);
+}`
+
+/** stadyum meydanı: açık gri taş döşeme, lamba havuzları (G), cephe dibi sıcak yıkama (B) */
+export const plazaFrag = /* glsl */ `
+${common}
+uniform sampler2D uPlaza; uniform sampler2D uNear; uniform vec3 uPlazaB; uniform vec3 uNearB; uniform float uFade;
+varying vec3 vWorld; varying vec3 vN;
+void main(){
+  vec4 q = texture2D(uPlaza, (vWorld.xz - uPlazaB.xy) / uPlazaB.z);
+  float a = smoothstep(0.25, 0.65, q.r);
+  if (a < 0.01) discard;
+  // 1.2 × 0.6 m döşeme derzleri; mesafeyle (fwidth) sönümlenir
+  vec2 tq = vWorld.xz / vec2(1.2, 0.6);
+  vec2 gq = abs(fract(tq) - 0.5) * 2.0;
+  vec2 w = fwidth(tq) * 2.0;
+  float near = 1.0 - smoothstep(0.15, 0.5, max(w.x, w.y));
+  vec2 l = smoothstep(1.0 - max(w * 1.2, vec2(0.05)), vec2(1.0), gq);
+  float joint = max(l.x, l.y) * near;
+  float alb = (0.30 + 0.07 * vnoise(vWorld.xz * 0.3) + 0.05 * (hash(floor(tq)) - 0.5) * near) * (1.0 - 0.4 * joint);
+  vec3 nt = texture2D(uNear, (vWorld.xz - uNearB.xy) / uNearB.z).rgb;
+  // genel meydan aydınlığı (çok sayıda direk + stadyum) + direk altı havuzları
+  vec3 illum = vec3(0.034, 0.031, 0.030)
+    + vec3(1.0, 0.80, 0.58) * q.g * 0.30
+    + vec3(1.0, 0.74, 0.48) * q.b * 0.50
+    + (vec3(1.0, 0.5, 0.2) * nt.r + vec3(0.6, 0.75, 1.0) * nt.g) * 0.4;
+  float e = length(vWorld.xz / vec2(118.0, 92.0));
+  illum += vec3(0.62, 0.72, 0.9) * exp(-max(e - 1.0, 0.0) * 4.0) * 0.05;
+  vec3 col = alb * illum;
+  vec3 toFrag = vWorld - cameraPosition;
+  float d = length(toFrag);
+  col = mix(col, HAZE, hazeAmt(d));
+  col = mix(skyColor(toFrag / d), col, uFade);
+  gl_FragColor = vec4(col, a);
+}`
+
+/** ağaç kütleleri: instanced ikosahedron taç. aTree = (x, taç merkez y, z, yarıçap), aTree2 = (dikey oran, tohum) */
+export const treeVert = /* glsl */ `
+attribute vec4 aTree; attribute vec2 aTree2;
+varying vec3 vWorld; varying vec3 vN; varying float vSeed;
+void main(){
+  vec3 n = normalize(position);
+  vec3 pos = position * vec3(aTree.w, aTree.w * aTree2.x, aTree.w);
+  pos.y = max(pos.y, -aTree.w * aTree2.x * 0.6);
+  vWorld = aTree.xyz + pos;
+  vN = normalize(n * vec3(1.0, 1.0 / aTree2.x, 1.0));
+  vSeed = aTree2.y;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+}`
+export const treeFrag = /* glsl */ `
+${common}
+uniform sampler2D uNear; uniform sampler2D uPlaza; uniform vec3 uNearB; uniform vec3 uPlazaB; uniform float uFade;
+varying vec3 vWorld; varying vec3 vN; varying float vSeed;
+void main(){
+  vec3 leaf = mix(vec3(0.045, 0.095, 0.052), vec3(0.068, 0.105, 0.045), vSeed);
+  float up = max(vN.y, 0.0);
+  float tex = 0.6 + 0.8 * vnoise(vWorld.xz * 0.8 + vWorld.y * 0.9 + vSeed * 17.0);
+  // gece göğü (soğuk, üstten) + sokak / meydan ışığı (sıcak, alttan)
+  vec3 light = vec3(0.030, 0.040, 0.060) * (0.3 + 0.7 * up);
+  vec2 nuv = (vWorld.xz - uNearB.xy) / uNearB.z;
+  vec3 r = textureLod(uNear, nuv, 3.5).rgb;
+  vec3 street = vec3(1.0, 0.5, 0.18) * r.r + vec3(0.6, 0.75, 1.0) * r.g + vec3(1.0, 0.6, 0.3) * r.b;
+  vec2 puv = (vWorld.xz - uPlazaB.xy) / uPlazaB.z;
+  if (puv.x > 0.0 && puv.x < 1.0 && puv.y > 0.0 && puv.y < 1.0) street += vec3(1.0, 0.78, 0.55) * textureLod(uPlaza, puv, 2.5).g * 0.7;
+  light += street * 5.0 * (0.25 + 0.75 * (1.0 - up));
+  // stadyumdan gelen soğuk ışık
+  float sd = length(vWorld.xz);
+  vec3 toS = normalize(vec3(-vWorld.x, 20.0 - vWorld.y, -vWorld.z));
+  light += vec3(0.55, 0.65, 0.85) * max(dot(vN, toS), 0.0) / (1.0 + pow(sd / 180.0, 2.0)) * 0.5;
+  vec3 col = leaf * tex * light;
+  vec3 toFrag = vWorld - cameraPosition;
+  float d = length(toFrag);
+  col = mix(col, HAZE, hazeAmt(d));
+  col = mix(skyColor(toFrag / d), col, uFade);
+  gl_FragColor = vec4(col, 1.0);
 }`

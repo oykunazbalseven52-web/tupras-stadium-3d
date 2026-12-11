@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
-import { BufferAttribute, BufferGeometry, CylinderGeometry, LineBasicMaterial, MeshStandardMaterial, Shape, ShapeGeometry, Vector2 } from 'three'
+import { useEffect, useMemo } from 'react'
+import { useFrame } from '@react-three/fiber'
+import { BufferAttribute, BufferGeometry, CanvasTexture, CylinderGeometry, RepeatWrapping, LineBasicMaterial, MeshStandardMaterial, Shape, ShapeGeometry, Vector2 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { GB, type RGB } from './build'
-import { ringPoint } from './layout'
-import { emissiveVC, grassMaterial } from './materials'
+import { arcTable, ringPoint, thetaAtLength } from './layout'
+import { boardMaterial, emissiveVC, grassMaterial } from './materials'
 import { noRaycast } from './Bowl'
 
 const HL = 52.5
@@ -75,38 +76,100 @@ function netGeo() {
   return g
 }
 
-/** Saha kenarı LED reklam panoları */
+/** Saha çevresi LED pano halkası: kase ön kenarına paralel (2.2 m içeride), 0.95 m yükseklik, üst kapak. uv.x = yay (m) */
+const BOARD_H = 0.95
 function boardsGeo() {
   const gb = new GB()
-  const H = 0.9
-  const A: RGB = [0.55, 0.58, 0.62]
-  const B: RGB = [0.08, 0.08, 0.09]
-  const run = (x0: number, z0: number, x1: number, z1: number) => {
-    const L = Math.hypot(x1 - x0, z1 - z0)
-    const n = Math.max(1, Math.round(L / 6))
-    for (let i = 0; i < n; i++) {
-      const t0 = i / n
-      const t1 = (i + 0.97) / n
-      const ax = x0 + (x1 - x0) * t0
-      const az = z0 + (z1 - z0) * t0
-      const bx = x0 + (x1 - x0) * t1
-      const bz = z0 + (z1 - z0) * t1
-      const c = i % 3 === 0 ? A : B
-      const dk: RGB = [0.03, 0.03, 0.035]
-      gb.quad([ax, 0, az], [bx, 0, bz], [bx, H * 0.25, bz], [ax, H * 0.25, az], dk)
-      gb.quad([ax, H * 0.25, az], [bx, H * 0.25, bz], [bx, H * 0.75, bz], [ax, H * 0.75, az], c)
-      gb.quad([ax, H * 0.75, az], [bx, H * 0.75, bz], [bx, H, bz], [ax, H, az], dk)
-    }
+  const d = -2.2
+  const SEG = 720
+  const tab = arcTable(0, Math.PI * 2, d, 1024)
+  const r = [0, 0, 0, 0]
+  const col: RGB = [1, 1, 1]
+  for (let j = 0; j <= SEG; j++) {
+    const s = (tab.length * j) / SEG
+    ringPoint(thetaAtLength(tab, s), d, r)
+    // sahadan okunur yön: yay ters (ribbon ile aynı)
+    gb.v(r[0], 0, r[1], col, tab.length - s, 0)
+    gb.v(r[0], BOARD_H, r[1], col, tab.length - s, 1)
   }
-  const zs = 34 + 4.2
-  run(-50, -zs, 50, -zs)
-  run(-50, zs, 50, zs)
-  const xs = HL + 4.6
-  run(xs, -26, xs, -5)
-  run(xs, 5, xs, 26)
-  run(-xs, -26, -xs, -5)
-  run(-xs, 5, -xs, 26)
+  for (let j = 0; j < SEG; j++) {
+    const k = j * 2
+    gb.idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3)
+  }
   return gb.build(false)
+}
+function boardsCapGeo() {
+  const gb = new GB()
+  const SEG = 360
+  const r = [0, 0, 0, 0]
+  const q = [0, 0, 0, 0]
+  const c: RGB = [0.03, 0.03, 0.034]
+  for (let j = 0; j <= SEG; j++) {
+    const th = (j / SEG) * Math.PI * 2
+    ringPoint(th, -2.2, r)
+    ringPoint(th, -1.75, q)
+    gb.v(r[0], BOARD_H, r[1], c)
+    gb.v(q[0], BOARD_H - 0.05, q[1], c)
+  }
+  for (let j = 0; j < SEG; j++) {
+    const k = j * 2
+    gb.idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3)
+  }
+  return gb.build(false)
+}
+
+/** 4 panel × 8:1 siyah-beyaz reklam dokusu (yalnız kulüp/stadyum metni + desen) */
+function boardTexture() {
+  const PW = 1024
+  const H = 128
+  const c = document.createElement('canvas')
+  c.width = PW * 4
+  c.height = H
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, c.width, H)
+  const font = (px: number) => `800 ${px}px "Big Shoulders Display", "Arial Narrow", Arial, sans-serif`
+  const text = (x0: number, txt: string, inv: boolean) => {
+    ctx.fillStyle = inv ? '#fff' : '#000'
+    ctx.fillRect(x0, 0, PW, H)
+    ctx.fillStyle = inv ? '#000' : '#fff'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.font = font(104)
+    const w = ctx.measureText(txt).width
+    if (w > PW * 0.9) ctx.font = font(Math.floor((104 * PW * 0.9) / w))
+    ctx.fillText(txt, x0 + PW / 2, H / 2 + 5)
+  }
+  text(0, 'BEŞİKTAŞ', false)
+  text(PW, 'TÜPRAŞ STADYUMU', true)
+  text(PW * 2, 'BJK  ★  1903', false)
+  // desen paneli: çapraz siyah-beyaz şeritler + ortada kartal yerine yıldız
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(PW * 3, 0, PW, H)
+  ctx.clip()
+  ctx.fillStyle = '#fff'
+  for (let x = PW * 3 - H; x < PW * 4 + H; x += 64) {
+    ctx.beginPath()
+    ctx.moveTo(x, H)
+    ctx.lineTo(x + 32, H)
+    ctx.lineTo(x + 32 + H, 0)
+    ctx.lineTo(x + H, 0)
+    ctx.closePath()
+    ctx.fill()
+  }
+  ctx.fillStyle = '#000'
+  ctx.fillRect(PW * 3 + PW * 0.3, 14, PW * 0.4, H - 28)
+  ctx.fillStyle = '#fff'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = font(84)
+  ctx.fillText('BJK', PW * 3.5, H / 2 + 4)
+  ctx.restore()
+  const tex = new CanvasTexture(c)
+  tex.wrapS = RepeatWrapping
+  tex.anisotropy = 8
+  return tex
 }
 
 export function Pitch() {
@@ -119,16 +182,25 @@ export function Pitch() {
       net: netGeo(),
       netMat: new LineBasicMaterial({ color: '#e8eaec', transparent: true, opacity: 0.35, depthWrite: false }),
       boards: boardsGeo(),
-      boardMat: emissiveVC(),
+      cap: boardsCapGeo(),
+      capMat: emissiveVC(),
+      tex: boardTexture(),
     }),
     [],
   )
+  // ekran: 0.82·H yükseklik, 4 panel × 8:1 → doku boyu (m)
+  const boardMat = useMemo(() => boardMaterial(p.tex, 4 * 8 * 0.82 * BOARD_H), [p.tex])
+  useEffect(() => () => p.tex.dispose(), [p.tex])
+  useFrame((_, dt) => {
+    boardMat.uniforms.uTime.value += dt
+  })
   return (
     <group>
       <mesh geometry={p.ground} material={p.grass} raycast={noRaycast} />
       <mesh geometry={p.goals} material={p.goalMat} raycast={noRaycast} />
       <lineSegments geometry={p.net} material={p.netMat} raycast={noRaycast} />
-      <mesh geometry={p.boards} material={p.boardMat} raycast={noRaycast} />
+      <mesh geometry={p.boards} material={boardMat} raycast={noRaycast} />
+      <mesh geometry={p.cap} material={p.capMat} raycast={noRaycast} />
     </group>
   )
 }
