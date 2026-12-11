@@ -3,6 +3,7 @@ import type { SeatRef } from './data/types'
 import { getBlock } from './data/blocks'
 import { isSeatSold } from './data/seats'
 
+export type OverviewView = 'normal' | 'interior' | 'top'
 export type Phase = 'intro' | 'overview' | 'block' | 'seatmap' | 'seat'
 
 interface AppState {
@@ -15,6 +16,9 @@ interface AppState {
   /** kısa kullanıcı bildirimi (ör. dolu koltuk); UI gösterir, ~2.5 sn sonra temizler */
   notice: { text: string; id: number } | null
   notify: (text: string) => void
+  /** overview görünümü: normal | iç (çatı gizli, yüksek) | kuş bakışı (çatı gizli, tepeden) */
+  view: OverviewView
+  setView: (v: OverviewView) => void
   setPhase: (p: Phase) => void
   setTransitioning: (t: boolean) => void
   hoverBlock: (id: string | null) => void
@@ -36,6 +40,8 @@ export const useStore = create<AppState>((set, get) => ({
   selectedSeat: null,
   notice: null,
   notify: (text) => set({ notice: { text, id: Date.now() } }),
+  view: 'normal',
+  setView: (view) => set({ view }),
   setPhase: (phase) => set({ phase }),
   setTransitioning: (transitioning) => set({ transitioning }),
   hoverBlock: (hoveredBlockId) => {

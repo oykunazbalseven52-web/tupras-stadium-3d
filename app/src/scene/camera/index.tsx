@@ -47,7 +47,12 @@ const OV = {
   maxR: 1500,
   horizonDist: 4000, // görünür ufuk mesafesi (ufuk alçalması için)
 }
-const DRAG_AZ_LIMIT = 70 * DEG
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 1.3
+/** iç görünümde ek yükseklik açısı: tribünler ve saha yukarıdan net */
+const INTERIOR_EL = 24 * DEG
+/** kuş bakışı: neredeyse dik (sürükleme ile en fazla ~86°) */
+const TOP_EL = 60 * DEG
 const DRAG_EL_MIN = -5 * DEG
 const DRAG_EL_MAX = 14 * DEG
 
@@ -156,7 +161,7 @@ export function CameraDirector() {
         const da = -dx * k
         const de = dy * k * 0.6
         // sınır dışında lastik direnci (sert duvar yok)
-        s.dragAzT += da * rubber(s.dragAzT, da, -DRAG_AZ_LIMIT, DRAG_AZ_LIMIT)
+        s.dragAzT += da // yatayda sınırsız: 360° tur
         s.dragElT += de * rubber(s.dragElT, de, DRAG_EL_MIN, DRAG_EL_MAX)
         // hız: olay zamanına göre, alçak geçiren (düzensiz olay aralıklarında fırlatma olmaz)
         s.velAz += (da / dtE - s.velAz) * 0.35
@@ -197,6 +202,13 @@ export function CameraDirector() {
       }
       s.dragging = s.lookDrag = false
     }
+    const onWheel = (e: WheelEvent) => {
+      if (s.mode !== 'overview' || s.tween || s.intro.active) return
+      e.preventDefault()
+      const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
+      s.zoomT = MathUtils.clamp(s.zoomT * Math.exp(d * 0.0012), ZOOM_MIN, ZOOM_MAX)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
     const onSkip = () => skipIntro(s)
     window.addEventListener('pointermove', onMove)
     el.addEventListener('pointerdown', onDown)
@@ -226,6 +238,7 @@ export function CameraDirector() {
       reduced.removeEventListener('change', onRM)
       window.removeEventListener('pointermove', onMove)
       el.removeEventListener('pointerdown', onDown)
+      el.removeEventListener('wheel', onWheel)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
       window.removeEventListener('stadium:skip-intro', onSkip)
@@ -251,14 +264,25 @@ export function CameraDirector() {
       s.velEl *= damp
       // sınır dışındaysa yaya geri dön
       const sk = smooth(7, dt)
-      const ca = MathUtils.clamp(s.dragAzT, -DRAG_AZ_LIMIT, DRAG_AZ_LIMIT)
       const ce = MathUtils.clamp(s.dragElT, DRAG_EL_MIN, DRAG_EL_MAX)
-      if (ca !== s.dragAzT) { s.dragAzT += (ca - s.dragAzT) * sk; s.velAz *= 0.5 }
       if (ce !== s.dragElT) { s.dragElT += (ce - s.dragElT) * sk; s.velEl *= 0.5 }
     }
+    // iç görünüm ve tekerlek yakınlaştırması yumuşak
+    const view = useStore.getState().view
+    const vk = smooth(2.5, dt)
+    s.elAdd += ((view === 'top' ? TOP_EL : view === 'interior' ? INTERIOR_EL : 0) - s.elAdd) * vk
+    // iç ve kuş bakışında bakış ufuktan stadyum merkezine döner
+    s.topMix += ((view === 'normal' ? 0 : 1) - s.topMix) * vk
+    s.zoom += (s.zoomT - s.zoom) * smooth(8, dt)
     // kamera hedefe yumuşak yaklaşır: olay titremesi kareye taşınmaz
     const dk = smooth(14, dt)
     s.dragAz += (s.dragAzT - s.dragAz) * dk
+    // birlikte sar: tam turlarda sayı büyümesin (fark korunur, görüntü değişmez)
+    if (Math.abs(s.dragAz) > Math.PI * 2) {
+      const w = Math.sign(s.dragAz) * Math.PI * 2
+      s.dragAz -= w
+      s.dragAzT -= w
+    }
     s.dragEl += (s.dragElT - s.dragEl) * dk
     if (s.mode === 'seat' && !s.tween) {
       const lk = smooth(4, dt)
@@ -408,7 +432,7 @@ function createState() {
     smPos: new Vector3(0, 120, 0),
     smTarget: new Vector3(),
     smAspect: -1,
-    ovCache: { aspect: -1, fov: -1, az: 0, el: 0, R: 400, Rs: -1 },
+    ovCache: { aspect: -1, fov: -1, az: 0, el: 0, tm: 0, R: 400, Rs: -1 },
     smD: 0, // seatmap kamerasının blok profilindeki d (ön kenardan dışarı)
     seatEye: new Vector3(),
     seatTheta: 0,
@@ -427,6 +451,10 @@ function createState() {
     lastY: 0,
     dragAz: 0,
     dragEl: 0,
+    zoom: 1, // overview tekerlek yakınlaştırması (R çarpanı)
+    zoomT: 1,
+    elAdd: 0, // iç/kuş bakışı görünümü ek yükseklik açısı (yumuşak)
+    topMix: 0, // kuş bakışı: bakış ufuktan stadyum merkezine döner
     dragAzT: 0, // sürükleme hedefi (olaylar yazar); dragAz kare başına buna yumuşakça yaklaşır
     dragElT: 0,
     lastT: 0,
@@ -485,9 +513,11 @@ function fits(s: State, pos: Vector3, tanV: number, tanH: number, pts: Vector3[]
 
 /** Overview çerçevesi: R mesafesinde (az, el) yörüngesi; ufuk sabit. s.f/r/u ve outPos'u yazar. (Modül kapsamı: closure yok) */
 function ovFrame(s: State, R: number, az: number, el: number, lookDown: number, outPos: Vector3) {
+  el = Math.min(el, 86 * DEG)
   const ce = Math.cos(el)
   outPos.set(Math.cos(az) * ce * R, Math.sin(el) * R, Math.sin(az) * ce * R).add(ORBIT_CENTER)
-  const pitch = lookDown + Math.atan(outPos.y / OV.horizonDist)
+  // normalde ufuk sabit; kuş bakışında bakış yörünge merkezine (pitch = el)
+  const pitch = MathUtils.lerp(lookDown + Math.atan(outPos.y / OV.horizonDist), el, s.topMix)
   const cp = Math.cos(pitch)
   s.f.set(-Math.cos(az) * cp, -Math.sin(pitch), -Math.sin(az) * cp)
   basis(s.f, s.r, s.u)
@@ -507,7 +537,7 @@ function overviewPose(s: State, aspect: number, azBase: number, elBase: number, 
   azBase = Math.round(azBase / Q) * Q
   elBase = Math.round(elBase / Q) * Q
   const resized = c.aspect !== aspect || c.fov !== tanV
-  if (resized || Math.abs(c.az - azBase) > 1e-5 || Math.abs(c.el - elBase) > 1e-5) {
+  if (resized || Math.abs(c.az - azBase) > 1e-5 || Math.abs(c.el - elBase) > 1e-5 || Math.abs(c.tm - s.topMix) > 0.01) {
     const tanH = tanV * aspect
     const bx = MathUtils.lerp(OV.boxX, OV.boxXPort, k)
     const bb = MathUtils.lerp(OV.boxBottom, OV.boxBottomPort, k)
@@ -516,13 +546,14 @@ function overviewPose(s: State, aspect: number, azBase: number, elBase: number, 
     for (let i = 0; i < 16; i++) {
       const mid = (lo + hi) / 2
       ovFrame(s, mid, azBase, elBase, lookDown, outPos)
-      if (fits(s, outPos, tanV, tanH, HULL, bx, bb, hz - OV.topGap)) hi = mid
+      if (fits(s, outPos, tanV, tanH, HULL, bx, bb, MathUtils.lerp(hz - OV.topGap, 0.82, s.topMix))) hi = mid
       else lo = mid
     }
     c.aspect = aspect
     c.fov = tanV
     c.az = azBase
     c.el = elBase
+    c.tm = s.topMix
     c.R = hi
     if (resized || c.Rs < 0) c.Rs = hi
   }
@@ -540,10 +571,11 @@ function livePose(s: State, mode: Mode, aspect: number, outPos: Vector3, outTarg
     const k = portraitK(aspect)
     const baseAz = Math.atan2(WORLD.bosphorusDir[1], WORLD.bosphorusDir[0]) + OVERVIEW_AZ_OFFSET
     const azB = baseAz + s.dragAz
-    const elB = MathUtils.lerp(OV.elevDesk, OV.elevPort, k) + s.dragEl
+    const elB = MathUtils.lerp(OV.elevDesk, OV.elevPort, k) + s.dragEl + s.elAdd
     const az = azB + amp * Math.sin(t * 0.09) * 3 * DEG + s.parX * 2.5 * DEG
     const el = elB + amp * Math.sin(t * 0.13 + 1.3) * 0.8 * DEG + s.parY * 1.5 * DEG
-    overviewPose(s, aspect, azB, elB, az, el, 1 + amp * Math.sin(t * 0.21) * 0.006, outPos, outTarget)
+    const rMul = s.zoom * (1 + amp * Math.sin(t * 0.21) * 0.006)
+    overviewPose(s, aspect, azB, elB, az, el, rMul, outPos, outTarget)
     return
   }
   if (mode === 'seatmap') {

@@ -4,6 +4,7 @@ import { TopBar } from './components/TopBar'
 import { Intro } from './components/Intro'
 import { BlockCard } from './components/Overview'
 import { BlockList } from './components/BlockList'
+import { ViewSwitch } from './components/ViewSwitch'
 import { SeatmapPanels } from './components/Seatmap'
 import { SeatPanel } from './components/SeatPanel'
 
@@ -38,7 +39,7 @@ export function HUD() {
   const show = (p:string) => phase === p && !transitioning ? ' on' : ''
   return <div ref={root} className="hud" data-phase={phase}>
     <TopBar/>
-    <div className={'layer ov'+show('overview')}>{phase === 'overview' && <><BlockList/><div className="ov-bl"><BlockCard/></div></>}</div>
+    <div className={'layer ov'+show('overview')}>{phase === 'overview' && <><BlockList/><ViewSwitch/><div className="ov-bl"><BlockCard/></div></>}</div>
     <div className={'layer sm'+show('seatmap')}>{(phase === 'seatmap' || phase === 'block') && <SeatmapPanels/>}</div>
     <div className={'layer st'+show('seat')}>{phase === 'seat' && <SeatPanel/>}</div>
     <div className={'toast'+(visibleNotice ? ' on' : '')} role="status">{visibleNotice ? notice?.text : ''}</div>

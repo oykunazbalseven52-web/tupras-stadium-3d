@@ -340,7 +340,8 @@ export function Roof() {
     // opaklık = f(kamera): çatının altındaysa (koltuk) opak; açıklığın içinde ve çatı kotunda/altındaysa görünür;
     // overview'da uzaklaştıkça (x-ray). Kamera membran kotunu geçerken (|h| küçük, açıklık dışı) daima 0 → perde/clipping yok.
     // uzaklık terimi her fazda: overview → seatmap dalışında çatı kamera yaklaştıkça kademeli söner (anında değil)
-    const opT = ph === 'intro' ? 1 : Math.max(low, ph === 'overview' ? far : farMap)
+    // iç görünüm (kullanıcı seçimi): overview'da çatı membranı tamamen gizli
+    const opT = ph === 'intro' ? 1 : ph === 'overview' && st.view !== 'normal' ? 0 : Math.max(low, ph === 'overview' ? far : farMap)
     // x-ray: kamera çatı üstündeyken (overview/seatmap); altındaysa opak alt yüz
     const xrT = ph === 'overview' || ph === 'seatmap' || ph === 'block' ? smooth(-2, 4, h) : 0
     const hb = ph === 'overview' && st.hoveredBlockId ? getBlock(st.hoveredBlockId) : undefined
