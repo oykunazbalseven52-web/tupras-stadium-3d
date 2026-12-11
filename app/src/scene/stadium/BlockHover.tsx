@@ -280,6 +280,11 @@ export function BlockHover() {
   }
   const onMove = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation()
+    // sol tuş basılıyken kamera sürükleniyor: vurgu/etiket zıplamasın
+    if (e.buttons & 1) {
+      if (useStore.getState().hoveredBlockId) useStore.getState().hoverBlock(null)
+      return
+    }
     hoverInside.v = true
     const id = resolve(e)
     const st = useStore.getState()

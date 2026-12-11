@@ -47,7 +47,7 @@ const OV = {
   maxR: 1500,
   horizonDist: 4000, // görünür ufuk mesafesi (ufuk alçalması için)
 }
-const DRAG_AZ_LIMIT = 30 * DEG
+const DRAG_AZ_LIMIT = 70 * DEG
 const DRAG_EL_MIN = -5 * DEG
 const DRAG_EL_MAX = 14 * DEG
 
@@ -74,6 +74,11 @@ const easeIntro = gsap.parseEase('sine.out')
 
 const modeOf = (p: Phase): Mode => (p === 'seat' ? 'seat' : p === 'seatmap' || p === 'block' ? 'seatmap' : 'overview')
 const smooth = (k: number, dt: number) => 1 - Math.exp(-k * dt)
+/** Sınırın dışına doğru hareket edildikçe artan direnç (1 → ~0.1) */
+const rubber = (v: number, d: number, lo: number, hi: number) => {
+  const over = d > 0 ? v - hi : d < 0 ? lo - v : 0
+  return over <= 0 ? 1 : 1 / (1 + over / (1.5 * DEG))
+}
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
 const portraitK = (aspect: number) => MathUtils.clamp((1.2 - aspect) / 0.6, 0, 1) // 0 yatay, 1 dikey
 
@@ -144,11 +149,18 @@ export function CameraDirector() {
         const dy = e.clientY - s.lastY
         s.lastX = e.clientX
         s.lastY = e.clientY
-        const k = 0.0045
-        s.velAz = -dx * k * 60
-        s.velEl = dy * k * 60
-        s.dragAz = MathUtils.clamp(s.dragAz - dx * k, -DRAG_AZ_LIMIT, DRAG_AZ_LIMIT)
-        s.dragEl = MathUtils.clamp(s.dragEl + dy * k * 0.6, DRAG_EL_MIN, DRAG_EL_MAX)
+        const now = e.timeStamp
+        const dtE = Math.max(4, now - s.lastT) / 1000
+        s.lastT = now
+        const k = 0.0038
+        const da = -dx * k
+        const de = dy * k * 0.6
+        // sınır dışında lastik direnci (sert duvar yok)
+        s.dragAzT += da * rubber(s.dragAzT, da, -DRAG_AZ_LIMIT, DRAG_AZ_LIMIT)
+        s.dragElT += de * rubber(s.dragElT, de, DRAG_EL_MIN, DRAG_EL_MAX)
+        // hız: olay zamanına göre, alçak geçiren (düzensiz olay aralıklarında fırlatma olmaz)
+        s.velAz += (da / dtE - s.velAz) * 0.35
+        s.velEl += (de / dtE - s.velEl) * 0.35
       }
     }
     const onDown = (e: PointerEvent) => {
@@ -168,10 +180,22 @@ export function CameraDirector() {
       s.dragId = e.pointerId
       s.lastX = e.clientX
       s.lastY = e.clientY
+      s.lastT = e.timeStamp
       s.velAz = s.velEl = 0
+      s.dragAzT = s.dragAz
+      s.dragElT = s.dragEl
+      el.style.cursor = 'grabbing'
     }
     const onUp = (e: PointerEvent) => {
-      if (e.pointerId === s.dragId) s.dragging = s.lookDrag = false
+      if (e.pointerId !== s.dragId) return
+      if (s.dragging) {
+        // bırakmadan önce durduysa savrulma yok; hız sınırlı
+        if (e.timeStamp - s.lastT > 70) s.velAz = s.velEl = 0
+        s.velAz = MathUtils.clamp(s.velAz, -1.2, 1.2)
+        s.velEl = MathUtils.clamp(s.velEl, -0.6, 0.6)
+        el.style.cursor = ''
+      }
+      s.dragging = s.lookDrag = false
     }
     const onSkip = () => skipIntro(s)
     window.addEventListener('pointermove', onMove)
@@ -220,12 +244,22 @@ export function CameraDirector() {
     s.parX += (s.mouseX * amp - s.parX) * pk
     s.parY += (s.mouseY * amp - s.parY) * pk
     if (!s.dragging) {
-      s.dragAz = MathUtils.clamp(s.dragAz + s.velAz * dt, -DRAG_AZ_LIMIT, DRAG_AZ_LIMIT)
-      s.dragEl = MathUtils.clamp(s.dragEl + s.velEl * dt * 0.6, DRAG_EL_MIN, DRAG_EL_MAX)
-      const damp = Math.exp(-4 * dt)
+      s.dragAzT += s.velAz * dt
+      s.dragElT += s.velEl * dt
+      const damp = Math.exp(-5 * dt)
       s.velAz *= damp
       s.velEl *= damp
+      // sınır dışındaysa yaya geri dön
+      const sk = smooth(7, dt)
+      const ca = MathUtils.clamp(s.dragAzT, -DRAG_AZ_LIMIT, DRAG_AZ_LIMIT)
+      const ce = MathUtils.clamp(s.dragElT, DRAG_EL_MIN, DRAG_EL_MAX)
+      if (ca !== s.dragAzT) { s.dragAzT += (ca - s.dragAzT) * sk; s.velAz *= 0.5 }
+      if (ce !== s.dragElT) { s.dragElT += (ce - s.dragElT) * sk; s.velEl *= 0.5 }
     }
+    // kamera hedefe yumuşak yaklaşır: olay titremesi kareye taşınmaz
+    const dk = smooth(14, dt)
+    s.dragAz += (s.dragAzT - s.dragAz) * dk
+    s.dragEl += (s.dragElT - s.dragEl) * dk
     if (s.mode === 'seat' && !s.tween) {
       const lk = smooth(4, dt)
       s.lookYaw += (-s.lookTX * SEAT_YAW_LIMIT - s.lookYaw) * lk
@@ -374,7 +408,7 @@ function createState() {
     smPos: new Vector3(0, 120, 0),
     smTarget: new Vector3(),
     smAspect: -1,
-    ovCache: { aspect: -1, fov: -1, az: 0, el: 0, R: 400 },
+    ovCache: { aspect: -1, fov: -1, az: 0, el: 0, R: 400, Rs: -1 },
     smD: 0, // seatmap kamerasının blok profilindeki d (ön kenardan dışarı)
     seatEye: new Vector3(),
     seatTheta: 0,
@@ -393,6 +427,9 @@ function createState() {
     lastY: 0,
     dragAz: 0,
     dragEl: 0,
+    dragAzT: 0, // sürükleme hedefi (olaylar yazar); dragAz kare başına buna yumuşakça yaklaşır
+    dragElT: 0,
+    lastT: 0,
     velAz: 0,
     velEl: 0,
     lookTX: 0,
@@ -466,7 +503,11 @@ function overviewPose(s: State, aspect: number, azBase: number, elBase: number, 
   const hz = MathUtils.lerp(OV.horizonDesk, OV.horizonPort, k)
   const lookDown = Math.atan(hz * tanV)
   const c = s.ovCache
-  if (c.aspect !== aspect || c.fov !== tanV || Math.abs(c.az - azBase) > 1e-5 || Math.abs(c.el - elBase) > 1e-5) {
+  const Q = 1 * DEG
+  azBase = Math.round(azBase / Q) * Q
+  elBase = Math.round(elBase / Q) * Q
+  const resized = c.aspect !== aspect || c.fov !== tanV
+  if (resized || Math.abs(c.az - azBase) > 1e-5 || Math.abs(c.el - elBase) > 1e-5) {
     const tanH = tanV * aspect
     const bx = MathUtils.lerp(OV.boxX, OV.boxXPort, k)
     const bb = MathUtils.lerp(OV.boxBottom, OV.boxBottomPort, k)
@@ -483,8 +524,10 @@ function overviewPose(s: State, aspect: number, azBase: number, elBase: number, 
     c.az = azBase
     c.el = elBase
     c.R = hi
+    if (resized || c.Rs < 0) c.Rs = hi
   }
-  const R = c.R * rMul
+  c.Rs += (c.R - c.Rs) * 0.06
+  const R = c.Rs * rMul
   ovFrame(s, R, az, el, lookDown, outPos)
   outTarget.copy(s.f).multiplyScalar(R).add(outPos)
 }
@@ -728,6 +771,7 @@ function startTransition(s: State, camera: PerspectiveCamera, to: Phase) {
   }
   const toMode = modeOf(to)
   s.dragging = s.lookDrag = false
+  s.velAz = s.velEl = 0
 
   if (toMode !== 'overview') cacheBlock(s)
   if (toMode === 'seatmap') seatmapPose(s, aspect)
