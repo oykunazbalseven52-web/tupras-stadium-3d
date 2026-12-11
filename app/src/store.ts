@@ -10,6 +10,9 @@ interface AppState {
   selectedBlockId: string | null
   hoveredSeat: SeatRef | null
   selectedSeat: SeatRef | null
+  /** kısa kullanıcı bildirimi (ör. dolu koltuk); UI gösterir, ~2.5 sn sonra temizler */
+  notice: { text: string; id: number } | null
+  notify: (text: string) => void
   setPhase: (p: Phase) => void
   setTransitioning: (t: boolean) => void
   hoverBlock: (id: string | null) => void
@@ -29,18 +32,22 @@ export const useStore = create<AppState>((set, get) => ({
   selectedBlockId: null,
   hoveredSeat: null,
   selectedSeat: null,
+  notice: null,
+  notify: (text) => set({ notice: { text, id: Date.now() } }),
   setPhase: (phase) => set({ phase }),
   setTransitioning: (transitioning) => set({ transitioning }),
   hoverBlock: (hoveredBlockId) => {
     if (get().phase === 'overview') set({ hoveredBlockId })
   },
   selectBlock: (id) => {
-    if (get().transitioning) return
+    const st = get()
+    if (st.transitioning || st.phase !== 'overview') return
     set({ selectedBlockId: id, hoveredBlockId: null, selectedSeat: null, phase: 'seatmap', transitioning: true })
   },
   hoverSeat: (hoveredSeat) => set({ hoveredSeat }),
   selectSeat: (s) => {
-    if (get().transitioning) return
+    const st = get()
+    if (st.transitioning || st.phase !== 'seatmap' || s.blockId !== st.selectedBlockId) return
     set({ selectedSeat: s, hoveredSeat: null, phase: 'seat', transitioning: true })
   },
   back: () => {

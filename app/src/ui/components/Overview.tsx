@@ -1,4 +1,4 @@
-import { BLOCKS, getBlock } from '../../data/blocks'
+import { getBlock } from '../../data/blocks'
 import { useStore } from '../../store'
 import { tl } from './format'
 import { Roll } from './Roll'
@@ -15,7 +15,7 @@ export function BlockCard() {
           <div className="bc-name">{b?.standName ?? 'Tribün'}{b?.tag ? ` — ${b.tag}` : ''}</div>
           <dl className="bc-meta">
             <div><dt className="mono dim">Kat</dt><dd>{b ? (b.tier === 'lower' ? 'Alt kat' : 'Üst kat') : '—'}</dd></div>
-            <div><dt className="mono dim">Fiyat</dt><dd><Roll value={b ? tl(b.price) : '—'} /></dd></div>
+            <div><dt className="mono dim">Fiyat</dt><dd>{b ? `${tl(b.price)}’den başlayan` : '—'}</dd></div>
             <div>
               <dt className="mono dim">Görüş</dt>
               <dd>{b ? <><Roll value={b.viewScore.toFixed(1)} /><span className="dim"> / 10</span></> : '—'}</dd>
@@ -31,21 +31,5 @@ export function BlockCard() {
         </>
       )}
     </section>
-  )
-}
-
-export function PriceLegend() {
-  const prices = BLOCKS.map((b) => b.price)
-  const min = prices.length ? Math.min(...prices) : 0
-  const max = prices.length ? Math.max(...prices) : 0
-  return (
-    <aside className="card legend" aria-label="Fiyat aralığı">
-      <span className="mono dim">Fiyat</span>
-      <div className="ramp" aria-hidden="true" />
-      <div className="legend-ends mono">
-        <span>{prices.length ? tl(min) : 'Düşük'}</span>
-        <span>{prices.length ? tl(max) : 'Yüksek'}</span>
-      </div>
-    </aside>
   )
 }

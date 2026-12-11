@@ -1,28 +1,32 @@
 import { useEffect, useMemo } from 'react'
-import type { ThreeEvent } from '@react-three/fiber'
-import { BoxGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial } from 'three'
+import { useFrame, type ThreeEvent } from '@react-three/fiber'
+import { BoxGeometry, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PointLight, RingGeometry, type Material } from 'three'
+import { getBlockAnchor } from './api'
 import { GB, type RGB } from './build'
 import { BLOCKS, BLOCK_INDEX, TOTAL_SEATS } from '../../data/blocks'
 import { isSeatSold } from '../../data/seats'
 import type { Block, SeatRef } from '../../data/types'
 import { useStore } from '../../store'
 import { SEAT_D, TIERS, arcTable, rowD, seatFloor } from './layout'
-import { seatMaterial } from './materials'
+import { ringMaterial, seatMaterial } from './materials'
 
 // ---------- koltuk formu: oturak + geriye yatık sırt (yerel +z = sahaya bakış), 10 üçgen ----------
 function seatGeometry() {
   const gb = new GB()
-  const w = 0.22
-  const c: RGB = [1, 1, 1]
+  const w = 0.2 // 0.40 m genişlik, 0.46 aralık → koltuklar arası görünür boşluk
+  const top: RGB = [1, 1, 1]
+  const edge: RGB = [0.55, 0.55, 0.55]
+  const backF: RGB = [0.88, 0.88, 0.88]
+  const backR: RGB = [0.5, 0.5, 0.5]
+  const backT: RGB = [0.75, 0.75, 0.75]
   // oturak üstü ve ön kenarı
-  gb.quad([-w, 0.44, 0.23], [w, 0.44, 0.23], [w, 0.44, -0.17], [-w, 0.44, -0.17], c)
-  gb.quad([-w, 0.37, 0.23], [w, 0.37, 0.23], [w, 0.44, 0.23], [-w, 0.44, 0.23], c)
+  gb.quad([-w, 0.44, 0.23], [w, 0.44, 0.23], [w, 0.44, -0.17], [-w, 0.44, -0.17], top)
+  gb.quad([-w, 0.37, 0.23], [w, 0.37, 0.23], [w, 0.44, 0.23], [-w, 0.44, 0.23], edge)
   // sırt: ön, arka, üst
-  gb.quad([-w, 0.44, -0.17], [w, 0.44, -0.17], [w, 0.86, -0.24], [-w, 0.86, -0.24], c)
-  gb.quad([w, 0.44, -0.215], [-w, 0.44, -0.215], [-w, 0.86, -0.285], [w, 0.86, -0.285], c)
-  gb.quad([-w, 0.86, -0.24], [w, 0.86, -0.24], [w, 0.86, -0.285], [-w, 0.86, -0.285], c)
+  gb.quad([-w, 0.44, -0.17], [w, 0.44, -0.17], [w, 0.86, -0.24], [-w, 0.86, -0.24], backF)
+  gb.quad([w, 0.44, -0.215], [-w, 0.44, -0.215], [-w, 0.86, -0.285], [w, 0.86, -0.285], backR)
+  gb.quad([-w, 0.86, -0.24], [w, 0.86, -0.24], [w, 0.86, -0.285], [-w, 0.86, -0.285], backT)
   const g = gb.build(true)
-  g.deleteAttribute('color')
   g.deleteAttribute('uv')
   return g
 }
@@ -127,10 +131,13 @@ function buildSeats(): SeatData {
         if (kIdx >= 0) {
           const u = 1 - (kIdx + (s - 0.5) / b.seatsPerRow) / kList.length
           const m = b.tier === 'lower' ? maskL : maskU
-          const r0 = b.tier === 'lower' ? 5 : 5
+          const r0 = 5
           const r1 = b.tier === 'lower' ? 17 : 16
           const tv = (r - r0) / (r1 - r0)
-          if (m && m((u - 0.08) / 0.84, tv)) white = b.tier !== 'lower'
+          const lu = (u - 0.08) / 0.84
+          // yazı bandında rastgele benek yok: zemin düz (alt beyaz / üst siyah), harfler ters renk
+          if (m && tv > -0.12 && tv < 1.12 && lu > -0.02 && lu < 1.02) white = b.tier === 'lower'
+          if (m && m(lu, tv)) white = b.tier !== 'lower'
         }
         const c = white ? WHITE : BLACK
         base[i * 3] = c[0]
@@ -139,7 +146,18 @@ function buildSeats(): SeatData {
       }
     }
   })
-  const mesh = new InstancedMesh(seatGeometry(), seatMaterial(), N)
+  // blok ortalama tonu (uzak LOD, moiré azaltma)
+  const geo = seatGeometry()
+  const avg = new Float32Array(N)
+  for (let bi = 0; bi < BLOCKS.length; bi++) {
+    const o = offsets[bi]
+    const n = BLOCKS[bi].rows * BLOCKS[bi].seatsPerRow
+    let sum = 0
+    for (let k = 0; k < n; k++) sum += base[(o + k) * 3]
+    avg.fill(sum / n, o, o + n)
+  }
+  geo.setAttribute('aAvg', new InstancedBufferAttribute(avg, 1))
+  const mesh = new InstancedMesh(geo, seatMaterial(), N)
   ;(mesh.instanceMatrix.array as Float32Array).set(matrices)
   mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(base), 3)
   mesh.computeBoundingSphere()
@@ -147,12 +165,16 @@ function buildSeats(): SeatData {
   return { mesh, base, blockOf, offsets, sold, matrices }
 }
 
-// durum renkleri
-const AVAIL = [0.9, 0.93, 0.97]
-const SOLD = [0.07, 0.07, 0.08]
-const HOVER = [1.55, 1.75, 2.0]
-const SELECTED = [2.0, 2.0, 2.0]
-const DIM = 0.12
+// durum renkleri (>1 = kendinden ışıklı)
+const AVAIL = [1.3, 1.33, 1.38] // müsait: parlak beyaz / açık gri, hafif emissive
+const SOLD = [0.05, 0.05, 0.058] // dolu: koyu antrasit (~%30)
+const HOVER = [2.1, 2.1, 2.1] // hover: Beşiktaş beyazı
+const SELECTED = [2.4, 2.4, 2.45]
+const BLOCK_HOVER = [1.55, 1.7, 1.95] // overview: hover edilen bloğun koltukları (soğuk beyaz)
+const DIM = 0.07
+const HOVER_SCALE = 1.15
+
+const isMapPhase = (p: string) => p === 'seatmap' || p === 'block'
 
 export function Seats() {
   const data = useMemo(buildSeats, [])
@@ -160,18 +182,30 @@ export function Seats() {
   const selectedBlockId = useStore((s) => s.selectedBlockId)
   const selIdx = selectedBlockId ? (BLOCK_INDEX.get(selectedBlockId) ?? -1) : -1
 
+  // primitive R3F tarafından dispose edilmez: gerçek unmount'ta temizle (StrictMode'da tekrar mount olursa three tamponları yeniden yükler)
+  useEffect(
+    () => () => {
+      data.mesh.geometry.dispose()
+      ;(data.mesh.material as Material).dispose()
+      data.mesh.dispose()
+    },
+    [data],
+  )
+
   // renk yazıcı
   const api = useMemo(() => {
     const col = data.mesh.instanceColor!
     const arr = col.array as Float32Array
-    const st = { phase: 'intro' as string, sel: -1, hover: -1, chosen: -1 }
+    const mat = data.mesh.instanceMatrix
+    const marr = mat.array as Float32Array
+    const st = { phase: 'intro' as string, sel: -1, hover: -1, chosen: -1, hoverBlock: -1, palette: '' }
     const write = (i: number) => {
       const b = data.blockOf[i]
       const o = i * 3
       let r = data.base[o]
       let g = data.base[o + 1]
       let bl = data.base[o + 2]
-      if (st.phase === 'seatmap' && st.sel >= 0) {
+      if (isMapPhase(st.phase) && st.sel >= 0) {
         if (b === st.sel) {
           const c = i === st.chosen ? SELECTED : i === st.hover ? HOVER : data.sold[i] ? SOLD : AVAIL
           r = c[0]
@@ -182,6 +216,10 @@ export function Seats() {
           g *= DIM
           bl *= DIM
         }
+      } else if (st.phase === 'overview' && b === st.hoverBlock) {
+        r = BLOCK_HOVER[0]
+        g = BLOCK_HOVER[1]
+        bl = BLOCK_HOVER[2]
       }
       arr[o] = r
       arr[o + 1] = g
@@ -198,33 +236,75 @@ export function Seats() {
       col.addUpdateRange(i * 3, 3)
       col.needsUpdate = true
     }
-    return { st, all, one }
+    const block = (bi: number) => {
+      if (bi < 0) return
+      const o = data.offsets[bi]
+      const n = BLOCKS[bi].rows * BLOCKS[bi].seatsPerRow
+      for (let k = 0; k < n; k++) write(o + k)
+      col.addUpdateRange(o * 3, n * 3)
+      col.needsUpdate = true
+    }
+    /** hover koltuğu hafif büyüt / eskisini geri al */
+    const scale = (i: number, k: number) => {
+      if (i < 0) return
+      const o = i * 16
+      for (let c = 0; c < 11; c++) marr[o + c] = data.matrices[o + c] * (c % 4 === 3 ? 1 : k)
+      mat.addUpdateRange(o, 16)
+      mat.needsUpdate = true
+    }
+    return { st, all, one, block, scale }
   }, [data])
 
-  // faz / seçili blok değişimi: tüm renkler (satılmışları tazele)
+  // faz / seçili blok değişimi: palet değiştiyse tüm renkler (40k), değişmediyse yalnız değişen kısım
   useEffect(() => {
-    if (phase === 'seatmap' && selIdx >= 0) {
+    const map = isMapPhase(phase) && selIdx >= 0
+    if (map) {
       const b = BLOCKS[selIdx]
       const o = data.offsets[selIdx]
       for (let r = 1; r <= b.rows; r++)
         for (let s = 1; s <= b.seatsPerRow; s++) data.sold[o + (r - 1) * b.seatsPerRow + s - 1] = isSeatSold({ blockId: b.id, row: r, seat: s }) ? 1 : 0
     }
-    api.st.phase = phase
-    api.st.sel = selIdx
-    api.st.hover = -1
-    api.st.chosen = -1
-    api.all()
+    const st = api.st
+    const palette = map ? `map:${selIdx}` : 'base'
+    const prevHoverBlock = st.hoverBlock
+    api.scale(st.hover, 1)
+    const prevHover = st.hover
+    const prevChosen = st.chosen
+    st.phase = phase
+    st.sel = selIdx
+    st.hover = -1
+    st.chosen = -1
+    st.hoverBlock = phase === 'overview' ? st.hoverBlock : -1
+    if (palette !== st.palette) {
+      st.palette = palette
+      api.all()
+    } else {
+      api.one(prevHover)
+      api.one(prevChosen)
+      if (prevHoverBlock !== st.hoverBlock) api.block(prevHoverBlock)
+    }
   }, [phase, selIdx, api, data])
 
-  // koltuk hover: yalnız değişen iki koltuk
+  // koltuk hover (yalnız değişen iki koltuk) + overview blok hover (yalnız iki bloğun koltukları)
   useEffect(
     () =>
       useStore.subscribe((s, p) => {
         if (s.hoveredSeat !== p.hoveredSeat) {
           const prev = api.st.hover
           api.st.hover = s.hoveredSeat ? seatIndex(data.offsets, s.hoveredSeat) : -1
+          api.scale(prev, 1)
           api.one(prev)
           api.one(api.st.hover)
+          if (api.st.hover >= 0 && isMapPhase(api.st.phase)) api.scale(api.st.hover, HOVER_SCALE)
+        }
+        if (s.hoveredBlockId !== p.hoveredBlockId) {
+          const prev = api.st.hoverBlock
+          const next = s.phase === 'overview' && s.hoveredBlockId ? (BLOCK_INDEX.get(s.hoveredBlockId) ?? -1) : -1
+          if (next !== prev) {
+            api.st.hoverBlock = next
+            api.block(prev)
+            api.block(next)
+          }
         }
       }),
     [api, data],
@@ -233,13 +313,63 @@ export function Seats() {
   return (
     <group>
       <primitive object={data.mesh} />
-      {phase === 'seatmap' && selIdx >= 0 && <SeatPicker key={selIdx} data={data} blockIdx={selIdx} />}
+      <SeatRing data={data} />
+      <SeatmapLight />
+      {isMapPhase(phase) && selIdx >= 0 && <SeatPicker key={selIdx} data={data} blockIdx={selIdx} />}
     </group>
   )
 }
 
+// ---------- hover (sabit) / seçili (yanıp sönen) koltuk halkası ----------
+const ringGeo = new RingGeometry(0.26, 0.33, 40).rotateX(-Math.PI / 2)
+function SeatRing({ data }: { data: SeatData }) {
+  const mesh = useMemo(() => {
+    const m = new Mesh(ringGeo, ringMaterial())
+    m.visible = false
+    m.raycast = () => {}
+    m.renderOrder = 5
+    return m
+  }, [])
+  useEffect(() => () => (mesh.material as Material).dispose(), [mesh])
+  useFrame((state) => {
+    const s = useStore.getState()
+    const ref = s.phase === 'seat' && s.transitioning ? s.selectedSeat : s.phase === 'seatmap' ? s.hoveredSeat : null
+    const i = ref ? seatIndex(data.offsets, ref) : -1
+    mesh.visible = i >= 0
+    if (i < 0) return
+    const o = i * 16
+    mesh.position.set(data.matrices[o + 12], data.matrices[o + 13] + 0.92, data.matrices[o + 14])
+    const mat = mesh.material as MeshBasicMaterial
+    mat.opacity = s.phase === 'seat' ? 0.45 + 0.55 * Math.abs(Math.sin(state.clock.elapsedTime * 6)) : 0.7
+  })
+  return <primitive object={mesh} />
+}
+
+// ---------- seatmap: seçili blok üstüne yumuşak dolgu ışığı (ışık sayısı sabit → shader yeniden derlenmez) ----------
+function SeatmapLight() {
+  const light = useMemo(() => {
+    const l = new PointLight('#f2f4ff', 0, 0, 2)
+    return l
+  }, [])
+  useFrame((_, dt) => {
+    const s = useStore.getState()
+    const on = isMapPhase(s.phase) && !!s.selectedBlockId
+    if (on && s.selectedBlockId !== light.userData.block) {
+      const a = getBlockAnchor(s.selectedBlockId!)
+      light.position.copy(a.center).addScaledVector(a.outward, -6)
+      light.position.y += 18
+      light.userData.block = s.selectedBlockId
+    }
+    const target = on ? 320 : 0
+    light.intensity += (target - light.intensity) * (1 - Math.exp(-dt * 3))
+    if (light.intensity < 0.01 && !on) light.intensity = 0
+  })
+  return <primitive object={light} />
+}
+
 // ---------- seçili bloğun koltukları için görünmez seçim hacmi ----------
-const pickGeo = new BoxGeometry(0.46, 0.95, 0.78).translate(0, 0.47, -0.02)
+// Kutu oturak kotunu (0.44) çok aşmamalı: daha yüksek kutu eğik bakışta ön sıranın kutusunun arkadaki koltuğu örtmesine yol açıyordu
+const pickGeo = new BoxGeometry(0.46, 0.5, 0.8).translate(0, 0.25, 0)
 const pickMat = new MeshBasicMaterial({ visible: false })
 const _m = new Matrix4()
 
@@ -282,7 +412,11 @@ function SeatPicker({ data, blockIdx }: { data: SeatData; blockIdx: number }) {
     if (e.delta > 4) return
     e.stopPropagation()
     const k = e.instanceId
-    if (k === undefined || data.sold[off + k]) return
+    if (k === undefined) return
+    if (data.sold[off + k]) {
+      useStore.getState().notify('Bu koltuk satılmış')
+      return
+    }
     document.body.style.cursor = ''
     useStore.getState().selectSeat(refOf(k))
   }

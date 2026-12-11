@@ -89,10 +89,79 @@ export function roofOuterY(theta: number) {
   const U = upperRowsSmooth(theta)
   return TIERS.upper.y0 + (U - 1) * TIERS.upper.rise + 3.4
 }
-/** Çatı membran kotu (d: ön kenardan ofset), dalgasız taban (yastık kabarması hariç) */
+let _avgOuter = -1
+function avgOuterY() {
+  if (_avgOuter < 0) {
+    let s = 0
+    for (let i = 0; i < 360; i++) s += roofOuterY((i / 360) * Math.PI * 2)
+    _avgOuter = s / 360
+  }
+  return _avgOuter
+}
+/** Çatı iç (çekme halkası) kotu: dış dalganın yalnız %35'i (temiz, düzgün oval iç kenar) */
+export function roofInnerY(theta: number) {
+  const m = avgOuterY()
+  return m + 0.35 * (roofOuterY(theta) - m) + ROOF.slopeRise
+}
+/** Çatı membran taban kotu, t: 0 dış halka → 1 iç kenar (yastık kabarması hariç) */
+export function roofYt(theta: number, t: number) {
+  const a = roofOuterY(theta)
+  const b = roofInnerY(theta)
+  // hafif içbükey (kablo-ağ sehimi)
+  return a + (b - a) * t - 0.6 * Math.sin(Math.PI * t)
+}
+/** Çatı membran kotu (d: ön kenardan ofset) — dış bölgede (Bowl arka camı) kullanılır */
 export function roofY(theta: number, d: number) {
-  const t = (ROOF.outerD - d) / (ROOF.outerD - ROOF.innerD)
-  return roofOuterY(theta) + t * ROOF.slopeRise
+  const t = Math.min(1, Math.max(0, (ROOF.outerD - d) / (ROOF.outerD - ROOF.innerD)))
+  return roofYt(theta, t)
+}
+
+// ---------- çatı iç açıklığı: ayrı, daha yuvarlak süperelips (fasulye değil, temiz oval) ----------
+export const OPENING = { a: 64.5, b: 45, n: 2.5 }
+export function openingRadius(phi: number) {
+  const c = Math.abs(Math.cos(phi)) / OPENING.a
+  const s = Math.abs(Math.sin(phi)) / OPENING.b
+  return 1 / Math.pow(Math.pow(c, OPENING.n) + Math.pow(s, OPENING.n), 1 / OPENING.n)
+}
+/** Nokta (dünya x,z) çatı açıklığının dışında mı (= çatı altında mı) */
+export function outsideOpening(x: number, z: number) {
+  return Math.pow(Math.abs(x) / OPENING.a, OPENING.n) + Math.pow(Math.abs(z) / OPENING.b, OPENING.n) > 1
+}
+const _q = [0, 0, 0, 0]
+/** Çatı yüzeyi noktası (plan): dış halka ringPoint(θ, outerD) ile iç açıklık arasında doğrusal. out: [x,z] */
+export function roofPlan(theta: number, t: number, out: number[] = [0, 0]) {
+  ringPoint(theta, ROOF.innerD, _q)
+  const phi = Math.atan2(-_q[1], _q[0])
+  const r = openingRadius(phi)
+  const ix = r * Math.cos(phi)
+  const iz = -r * Math.sin(phi)
+  ringPoint(theta, ROOF.outerD, _q)
+  out[0] = _q[0] + (ix - _q[0]) * t
+  out[1] = _q[1] + (iz - _q[1]) * t
+  return out
+}
+
+/** Dünya (x,z) → halka parametresi θ ve ön kenardan ofset d (ringPoint'in tersi, birkaç Newton adımı). out: [θ, d] */
+export function pointToRing(x: number, z: number, out: number[] = [0, 0]) {
+  let th = Math.atan2(-z, x)
+  const e = 1e-3
+  for (let i = 0; i < 10; i++) {
+    ringPoint(th, 0, _q)
+    const fx = _q[0]
+    const fz = _q[1]
+    ringPoint(th + e, 0, _q)
+    const tx = (_q[0] - fx) / e
+    const tz = (_q[1] - fz) / e
+    const t2 = tx * tx + tz * tz || 1
+    const step = ((x - fx) * tx + (z - fz) * tz) / t2
+    th += Math.max(-0.3, Math.min(0.3, step * 0.8))
+    if (Math.abs(step) < 1e-5) break
+  }
+  ringPoint(th, 0, _q)
+  const TAU = Math.PI * 2
+  out[0] = ((th % TAU) + TAU) % TAU
+  out[1] = (x - _q[0]) * _q[2] + (z - _q[1]) * _q[3]
+  return out
 }
 
 // ---------- sıra eğrisi üzerinde yay uzunluğu parametrizasyonu ----------

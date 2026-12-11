@@ -1,8 +1,10 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
+import { useFrame } from '@react-three/fiber'
+import { CanvasTexture, RepeatWrapping } from 'three'
 import { BLOCKS } from '../../data/blocks'
 import { GB, lin, orientedBox, rp, segsFor, sweep, type Profile, type RGB } from './build'
-import { FACADE, LOCA, LOWER_ROWS, TIERS, ringPoint, roofY, rowD, rowY } from './layout'
-import { emissiveVC, litVC } from './materials'
+import { FACADE, LOCA, LOWER_ROWS, TIERS, arcTable, ringPoint, roofY, rowD, rowY, thetaAtLength } from './layout'
+import { emissiveVC, glassBandMaterial, litVC, ribbonMaterial } from './materials'
 
 const CONC = lin('#a9a9a5')
 const CONC_DARK = lin('#6d6e6c')
@@ -10,8 +12,6 @@ const CONC_WALL = lin('#8c8c88')
 const AISLE = lin('#d68a1e')
 const PORTAL = lin('#141516')
 
-const LED_DARK: RGB = [0.05, 0.05, 0.06]
-const LED_LINE: RGB = [1.3, 1.4, 1.5]
 const LOCA_WARM: RGB = [0.95, 0.62, 0.32]
 const LOCA_TOP: RGB = [0.22, 0.15, 0.09]
 const GLAZE: RGB = [0.05, 0.06, 0.08]
@@ -62,6 +62,7 @@ function upperProfile(rows: number): Profile {
 export function buildBowl() {
   const conc = new GB()
   const emis = new GB()
+  const glass = new GB()
   const n = BLOCKS.length / 2
   const lowP = lowerProfile()
   for (let k = 0; k < n; k++) {
@@ -85,13 +86,6 @@ export function buildBowl() {
       [LOCA_BACK, LOCA.top],
       [LOCA.fasciaD, LOCA.top],
     ], CONC_DARK)
-    // LED fasya
-    sweep(emis, thA, thB, segs, [
-      [LOCA.fasciaD, LOCA.top],
-      [LOCA.fasciaD, LOCA.top + 0.12],
-      [LOCA.fasciaD, U.y0 + 0.88],
-      [LOCA.fasciaD, U.y0 + 1.0],
-    ], (i) => (i === 1 ? LED_DARK : LED_LINE))
     // üst kat
     sweep(conc, thA, thB, segs, upperProfile(rowsU), CONC)
     // üst kat alt yüzü (soffit) ve teras
@@ -109,7 +103,7 @@ export function buildBowl() {
       [FACADE.glassD, FACADE.beamTop],
     ], CONC_DARK)
     // arka cam bandı (üst sıra → çatı altı), dalgalı üst kenar
-    sweep(emis, thA, thB, segs, (th) => [
+    sweep(glass, thA, thB, segs, (th) => [
       [dEnd, yL + 1.1],
       [dEnd, roofY(th, dEnd)],
     ], GLAZE)
@@ -180,22 +174,77 @@ export function buildBowl() {
         const db = dS + ((dT - dS) * (s + 1)) / steps
         const ya = Math.min(roofY(thB, da), rowY(U, short) + 1.1 + (da - dS) * 0.78)
         const yb = Math.min(roofY(thB, db), rowY(U, short) + 1.1 + (db - dS) * 0.78)
-        emis.quad(rp(thB, da, ya), rp(thB, db, yb), rp(thB, db, roofY(thB, db)), rp(thB, da, roofY(thB, da)), GLAZE)
+        glass.quad(rp(thB, da, ya), rp(thB, db, yb), rp(thB, db, roofY(thB, db)), rp(thB, da, roofY(thB, da)), GLAZE)
       }
     }
   }
-  return { conc: conc.build(), emis: emis.build(false) }
+  return { conc: conc.build(), emis: emis.build(false), glass: glass.build(false), ribbon: buildRibbon() }
+}
+
+/** Katlar arası LED şerit: tam halka, uv.x = yay uzunluğu (m, içeriden okunur yönde), uv.y = 0..1 */
+function buildRibbon() {
+  const gb = new GB()
+  const d = LOCA.fasciaD
+  const SEG = 900
+  const tab = arcTable(0, Math.PI * 2, d, 1024)
+  const y0 = LOCA.top
+  const y1 = U.y0 + 1.0
+  for (let j = 0; j <= SEG; j++) {
+    const sArc = (tab.length * j) / SEG
+    const th = thetaAtLength(tab, sArc)
+    const a = rp(th, d - 0.02, y0)
+    const b = rp(th, d - 0.02, y1)
+    gb.v(a[0], a[1], a[2], [1, 1, 1], tab.length - sArc, 0)
+    gb.v(b[0], b[1], b[2], [1, 1, 1], tab.length - sArc, 1)
+  }
+  for (let j = 0; j < SEG; j++) {
+    const k = j * 2
+    gb.idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3)
+  }
+  return gb.build(false)
+}
+export const RIBBON_H = TIERS.upper.y0 + 1.0 - LOCA.top
+
+function ribbonTexture() {
+  const W = 2048
+  const H = 128
+  const c = document.createElement('canvas')
+  c.width = W
+  c.height = H
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, W, H)
+  ctx.fillStyle = '#fff'
+  ctx.textBaseline = 'middle'
+  ctx.font = '800 104px "Big Shoulders Display", "Arial Narrow", Arial, sans-serif'
+  const txt = 'BEŞİKTAŞ   •   TÜPRAŞ STADYUMU   •   BEŞİKTAŞ JK 1903   •   '
+  const tw = ctx.measureText(txt).width
+  ctx.setTransform(W / tw, 0, 0, 1, 0, 0)
+  ctx.fillText(txt, 0, H / 2 + 6)
+  const tex = new CanvasTexture(c)
+  tex.wrapS = RepeatWrapping
+  tex.anisotropy = 8
+  return tex
 }
 
 export function Bowl() {
-  const { conc, emis, mConc, mEmis } = useMemo(() => {
+  const r = useMemo(() => {
     const g = buildBowl()
-    return { ...g, mConc: litVC(0.88), mEmis: emissiveVC() }
+    const tex = ribbonTexture()
+    // doku metre uzunluğu = bant yüksekliği (0.48·H) × en/boy (16)
+    const mRibbon = ribbonMaterial(tex, 0.48 * RIBBON_H * 16)
+    return { ...g, tex, mConc: litVC(0.88), mEmis: emissiveVC(), mGlass: glassBandMaterial(), mRibbon }
   }, [])
+  useEffect(() => () => r.tex.dispose(), [r])
+  useFrame((_, dt) => {
+    r.mRibbon.uniforms.uTime.value += dt
+  })
   return (
     <group>
-      <mesh geometry={conc} material={mConc} raycast={noRaycast} />
-      <mesh geometry={emis} material={mEmis} raycast={noRaycast} />
+      <mesh geometry={r.conc} material={r.mConc} raycast={noRaycast} />
+      <mesh geometry={r.emis} material={r.mEmis} raycast={noRaycast} />
+      <mesh geometry={r.glass} material={r.mGlass} raycast={noRaycast} />
+      <mesh geometry={r.ribbon} material={r.mRibbon} raycast={noRaycast} />
     </group>
   )
 }

@@ -61,3 +61,12 @@ Vite + React 19 + TypeScript, three, @react-three/fiber, @react-three/drei, @rea
 3. Stadyum siluetinden Tüpraş olduğu tanınır (çatı, kase formu, cephe, Boğaz konumu).
 4. `npm run build` hatasız, konsolda hata yok.
 5. Jürilerden (yazılım, müşteri, kalite) kritik bulgu kalmaz.
+
+## Tur 2 — jüri düzeltmeleri (2026-12-11)
+Jüri raporları: `reviews/yazilim.md`, `reviews/musteri.md`, `reviews/kalite.md`. Her ekip kendi klasöründeki tüm maddeleri düzeltir.
+Yeni sözleşmeler:
+- Göz yüksekliği: `getSeatTransform().position` = oturak yüzeyi. Kamera göz = position + (0, **0.78**, 0) (oturan yetişkin).
+- A ekibi ek API: `getSeatInfo(ref): { distanceToPitch: number /*m, sahaya en yakın çizgiye yatay*/, heightAboveField: number, underRoof: boolean, viewAngleDeg: number /*orta noktaya göre*/ }` (api.ts, saf).
+- A ekibi ek API: `getBlockAtAngle(angleRad, tier): string | null` (çatı/kase üzerinden hover için).
+- Store: `notice` + `notify(text)` (dolu koltuk vb.), selectBlock/selectSeat faz kontrolü yapıyor.
+- Overview'da çatı yarı saydam/x-ray (A), seatmap/block fazında çatı gizli (A zaten yapıyor).
