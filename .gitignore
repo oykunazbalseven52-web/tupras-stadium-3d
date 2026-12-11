@@ -1,3 +1,6 @@
 node_modules
 dist
 .DS_Store
+
+# telifli referans (yalnız yerel) ve oturum dosyaları
+references/photos/roof_lettering_aerial_night.jpg

@@ -1,4 +1,4 @@
-import { Color, DoubleSide, MeshBasicMaterial, MeshStandardMaterial, ShaderMaterial, Vector2, type Texture } from 'three'
+import { CanvasTexture, ClampToEdgeWrapping, Color, DoubleSide, LinearMipmapLinearFilter, MeshBasicMaterial, MeshStandardMaterial, RepeatWrapping, ShaderMaterial, Vector2, type Texture } from 'three'
 
 /** Beton / çelik vb. — vertex renkli, ışık alan */
 export const litVC = (roughness = 0.85, metalness = 0) =>
@@ -136,6 +136,69 @@ float lineMask(float dist, float w){ float fw = fwidth(dist)*1.2; return 1.0 - s
  *  - uOpacity: genel (kamera/faz) opaklık; uXray: overview (~0.86 opak beyaz PTFE + fresnel); uHover*: yalnız hover bloğu üstündeki dilim ~0.3
  * uv = (s: şerit enine 0..1, t: dış→iç 0..1); aTheta = halka parametresi θ.
  */
+/**
+ * Çatı üstü yazıları (gerçek çatıya 2024'te eklenen baskı; havadan fotoğrafa göre):
+ * uzun kenarda "Tüpraş Stadyumu" (cümle düzeni), köşede kalkan, kale arkası ucunda "BEŞİKTAŞ" (büyük harf).
+ * Koyu harfler; harf üstleri dışa, yazı yukarıdan bakınca saat yönünde okunur.
+ * Doku: u = 1 − θ/2π (sağa doğru saat yönü), v = 1 − t (CanvasTexture flipY: tuval üstü = dış kenar). Yalnız alfa kullanılır.
+ * Yön/konum: fotoğraftaki düzen (uzun kenar + bitişik uç) — hangi tribün olduğu doğrulanmadı; Numaralı (+Z) ve Yeni Açık (−X) seçildi.
+ */
+function roofLettersTexture() {
+  const W = 4096
+  const H = 320
+  const c = document.createElement('canvas')
+  c.width = W
+  c.height = H
+  const tex = new CanvasTexture(c)
+  tex.wrapS = RepeatWrapping
+  tex.wrapT = ClampToEdgeWrapping
+  tex.minFilter = LinearMipmapLinearFilter
+  tex.anisotropy = 8
+  const draw = () => {
+    const ctx = c.getContext('2d')!
+    ctx.clearRect(0, 0, W, H)
+    ctx.fillStyle = '#fff'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const text = (str: string, u: number, px: number, sx: number, track: number) => {
+      ctx.save()
+      ctx.translate(u * W, H * 0.5)
+      ctx.scale(sx, 1)
+      ctx.font = `600 ${px}px "Inter Tight", "Helvetica Neue", Arial, sans-serif`
+      ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${track}px`
+      ctx.fillText(str, 0, 0)
+      ctx.restore()
+    }
+    // θ = 3π/2 (+Z, Numaralı) → u = 0.25; θ = π (−X, Yeni Açık) → u = 0.5
+    text('Tüpraş Stadyumu', 0.24, 118, 1.0, 2)
+    text('BEŞİKTAŞ', 0.525, 140, 1.02, 12)
+    // köşe kalkanı (sade): siyah kalkan, içinde beyaz şerit ve BJK
+    ctx.save()
+    ctx.translate(0.392 * W, H * 0.5)
+    const sh = 96
+    ctx.beginPath()
+    ctx.moveTo(-sh * 0.62, -sh)
+    ctx.lineTo(sh * 0.62, -sh)
+    ctx.lineTo(sh * 0.62, sh * 0.25)
+    ctx.quadraticCurveTo(sh * 0.55, sh * 0.8, 0, sh * 1.05)
+    ctx.quadraticCurveTo(-sh * 0.55, sh * 0.8, -sh * 0.62, sh * 0.25)
+    ctx.closePath()
+    ctx.fill()
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.font = `600 ${sh * 0.42}px "Inter Tight", Arial, sans-serif`
+    ctx.fillText('BJK', 0, -sh * 0.55)
+    ctx.fillRect(-sh * 0.5, -sh * 0.2, sh, sh * 0.12)
+    ctx.font = `600 ${sh * 0.3}px "Inter Tight", Arial, sans-serif`
+    ctx.fillText('1903', 0, sh * 0.42)
+    ctx.restore()
+    tex.needsUpdate = true
+  }
+  draw()
+  // web fontu yüklenince yeniden çiz (ilk çizim yedek fontla olabilir)
+  document.fonts?.load('600 150px "Inter Tight"').then(draw, () => {})
+  return tex
+}
+
 export function membraneMaterial() {
   const m = new MeshStandardMaterial({ color: '#e4e4e0', roughness: 0.72, metalness: 0, side: DoubleSide, transparent: true, emissive: new Color('#7d8086') })
   const u = {
@@ -144,6 +207,7 @@ export function membraneMaterial() {
     uHover0: { value: 0 },
     uHoverSpan: { value: 0 },
     uHoverAmt: { value: 0 },
+    uLetters: { value: roofLettersTexture() as Texture },
   }
   m.userData.u = u
   m.onBeforeCompile = (s) => {
@@ -156,6 +220,7 @@ export function membraneMaterial() {
         '#include <common>',
         `#include <common>
 uniform float uOpacity; uniform float uXray; uniform float uHover0; uniform float uHoverSpan; uniform float uHoverAmt;
+uniform sampler2D uLetters;
 varying float vTheta; varying vec2 vSt;
 float aaLine(float d, float w){ float f = fwidth(d) * 1.2 + 1e-5; return 1.0 - smoothstep(w, w + f, d); }`,
       )
@@ -172,7 +237,10 @@ float aaLine(float d, float w){ float f = fwidth(d) * 1.2 + 1e-5; return 1.0 - s
   // yastık ortası hafif açık, kenarlar gri
   float pillow = sin(3.14159 * vSt.x) * sin(3.14159 * fract(tt));
   diffuseColor.rgb *= (0.86 + 0.14 * pillow) * (1.0 - 0.28 * seam);
-  float isUnder = gl_FrontFacing ? 0.0 : 1.0;`,
+  float isUnder = gl_FrontFacing ? 0.0 : 1.0;
+  // çatı baskısı (üst yüz): koyu antrasit harfler; PTFE dokusu hafif geçer
+  float letter = texture2D(uLetters, vec2(1.0 - fract(vTheta / 6.2831853), 1.0 - vSt.y)).a;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.055, 0.058, 0.064) * (0.9 + 0.1 * pillow), letter * 0.94 * (1.0 - isUnder));`,
       )
       .replace(
         '#include <emissivemap_fragment>',

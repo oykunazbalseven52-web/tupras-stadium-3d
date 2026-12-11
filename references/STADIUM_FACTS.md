@@ -67,3 +67,7 @@ Derleme tarihi: 2026-12-10. Üç.js stilize modeli için. "doğrulanmadı" = gü
 - Elips/oval kase, çatı 215x160 m, düşük profil; alt/üst kat + arada loca bandı; köşeler alçak, orta kenarlar yüksek.
 - Eski Açık kenarında iki küçük tarihi kule.
 - Doğu/Boğaz tarafı tribün daha alçak.
+
+## Çatı baskısı (2024)
+- Çatı membranına 2024'te Beşiktaş arması, "BEŞİKTAŞ" ve "Tüpraş Stadyumu" yazısı eklendi. [T24 video: https://t24.com.tr/video/tupras-stadyumu-catisinda-artik-besiktas-armasi-ve-yazisi-var,61971] Cephe tabelası (logo + "Tüpraş Stadyumu") kurulumu 22.02.2024. [https://x.com/GundemBJKcom/status/1760646919339086089]
+- Havadan fotoğraf (T24 video kapağı; telifli, repoda yok, yalnız yerel referans): koyu harfler; uzun kenarda "Tüpraş", köşede arma, uçta büyük harf "BEŞİKTAŞ"; harf üstleri dışa, yukarıdan saat yönünde okunur. Hangi tribün tarafı olduğu doğrulanmadı.
