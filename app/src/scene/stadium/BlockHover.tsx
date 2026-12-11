@@ -6,7 +6,7 @@ import type { Tier } from '../../data/types'
 import { useStore } from '../../store'
 import { getBlockAnchor, getBlockAtAngle } from './api'
 import { GB, rp } from './build'
-import { FACADE, ROOF, TIERS, pointToRing, roofOuterY, roofPlan, roofYt, rowD, rowY } from './layout'
+import { FACADE, ROOF, TIERS, pointToRing, roofOuterY, roofPlan, roofY, roofYt, rowD, rowY } from './layout'
 import { outlineMaterial } from './materials'
 
 const COLS = 12
@@ -207,9 +207,14 @@ export function BlockHover() {
       if (b) {
         L.draw(b.id, `${b.standName.toLocaleUpperCase('tr-TR')} · ${b.tier === 'lower' ? 'ALT' : 'ÜST'}`)
         const a = getBlockAnchor(id)
-        // bloğun hemen üstü (derinlik testi yok: çatı/üst kat altında kalsa da okunur)
-        L.sprite.position.copy(a.center).addScaledVector(a.outward, -5)
-        L.sprite.position.y = a.center.y + 7
+        // uzak taraf: bloğun hemen üstü (derinlik testi yok)
+        L.sprite.userData.farPos = a.center.clone().addScaledVector(a.outward, -5).setY(a.center.y + 7)
+        // yakın taraf (blok çatı/üst kat altında görünmez): bloğun çatı dilimi üstü, saçağa yakın
+        const mid = (b.angleStart + b.angleEnd) / 2
+        const dN = ROOF.outerD - 5
+        const q = rp(mid, dN, roofY(mid, dN) + 1.5)
+        L.sprite.userData.nearPos = new Vector3(q[0], q[1], q[2])
+        L.sprite.userData.out = a.outward.clone()
         L.sprite.userData.id = id
       }
     }
@@ -218,8 +223,14 @@ export function BlockHover() {
     if (Math.abs(L.mat.opacity - target) < 0.01) L.mat.opacity = target
     L.sprite.visible = L.mat.opacity > 0
     // sabit ekran boyu (~44 px yükseklik): uzaklığa göre ölçek
-    if (L.sprite.visible) {
+    if (L.sprite.visible && L.sprite.userData.farPos) {
       const cam = state.camera as PerspectiveCamera
+      // kameraya bakan (yakın) taraftaki bloklarda etiket çatı dilimine kayar — sürüklemede yumuşak
+      const o = L.sprite.userData.out as Vector3
+      const ch = Math.hypot(cam.position.x, cam.position.z) || 1
+      const facing = (o.x * cam.position.x + o.z * cam.position.z) / ch
+      const w = Math.min(1, Math.max(0, (facing - 0.05) / 0.4))
+      L.sprite.position.lerpVectors(L.sprite.userData.farPos as Vector3, L.sprite.userData.nearPos as Vector3, w * w * (3 - 2 * w))
       const dist = cam.position.distanceTo(L.sprite.position)
       const hWorld = (2 * dist * Math.tan(((cam.fov || 40) * Math.PI) / 360) * 52) / Math.max(1, state.size.height)
       L.sprite.scale.set(hWorld * 1.6, hWorld, 1)

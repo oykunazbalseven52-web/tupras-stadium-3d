@@ -272,13 +272,14 @@ function approach(v: number, t: number, k: number) {
   return Math.abs(n - t) < 0.002 ? t : n
 }
 const _ring = [0, 0]
-const _cf = [0, 0, 0]
+const _cf = [0, 0, 0, 0]
 const ROOF_TOP = 37
 /**
- * out = [h, low, far]
+ * out = [h, low, far, farMap]
  *  h: kamera y − kameranın üstündeki/altındaki çatı kotu (açıklık içinde: iç kenar kotu)
  *  low: kamera çatının altında ve membranı kesmiyor (koltuk görünümü, açıklıktan iniş) → 1
  *  far: kamera stadyumdan uzak ve çatı üstünde (overview yörüngesi ≥140 m) → 1
+ *  farMap: seatmap/koltuk fazında aynı terimin daha geç başlayan hâli (dalışta kademeli sönme)
  */
 function roofCamFactors(x: number, y: number, z: number, out: number[]) {
   pointToRing(x, z, _ring)
@@ -296,7 +297,10 @@ function roofCamFactors(x: number, y: number, z: number, out: number[]) {
   // açıklık dışında: çatının belirgin altında → 1; açıklık içinde: çatı kotunun altında ve (kenardan uzak ya da çok aşağıda)
   out[1] = inOpen ? smooth(4, -1, h) * Math.max(smooth(2, 10, depthIn), smooth(-1.5, -5, h)) : smooth(-0.8, -4.5, h)
   const dist = Math.hypot(x, y - 10, z)
-  out[2] = smooth(70, 140, dist) * smooth(ROOF_TOP - 2, ROOF_TOP + 14, y)
+  const above = smooth(ROOF_TOP - 2, ROOF_TOP + 14, y)
+  out[2] = smooth(70, 140, dist) * above
+  // seatmap/koltuk fazında: dinlenme pozu (≤~95 m) 0, overview mesafesinden içeri doğru kademeli
+  out[3] = smooth(100, 210, dist) * above
   return out
 }
 
@@ -332,9 +336,11 @@ export function Roof() {
     const h = _cf[0]
     const low = _cf[1]
     const far = _cf[2]
+    const farMap = _cf[3]
     // opaklık = f(kamera): çatının altındaysa (koltuk) opak; açıklığın içinde ve çatı kotunda/altındaysa görünür;
     // overview'da uzaklaştıkça (x-ray). Kamera membran kotunu geçerken (|h| küçük, açıklık dışı) daima 0 → perde/clipping yok.
-    const opT = ph === 'intro' ? 1 : Math.max(low, ph === 'overview' ? far : 0)
+    // uzaklık terimi her fazda: overview → seatmap dalışında çatı kamera yaklaştıkça kademeli söner (anında değil)
+    const opT = ph === 'intro' ? 1 : Math.max(low, ph === 'overview' ? far : farMap)
     // x-ray: kamera çatı üstündeyken (overview/seatmap); altındaysa opak alt yüz
     const xrT = ph === 'overview' || ph === 'seatmap' || ph === 'block' ? smooth(-2, 4, h) : 0
     const hb = ph === 'overview' && st.hoveredBlockId ? getBlock(st.hoveredBlockId) : undefined
@@ -359,12 +365,15 @@ export function Roof() {
     r.mInner.depthWrite = io > 0.98
     r.mInner.visible = io > 0.001
     // projektörler: koltuk görünümünde tam (bloom); overview'da küçük sıcak beyaz noktalar
-    r.mEmis.color.setRGB(1 - 0.8 * xr, 1 - 0.82 * xr, 1 - 0.86 * xr)
+    // çatı altında değilken (overview, intro, dış) projektörler küçük sıcak beyaz noktalar
+    const dim = Math.max(xr, 1 - low)
+    r.mEmis.color.setRGB(1 - 0.8 * dim, 1 - 0.82 * dim, 1 - 0.86 * dim)
     r.mEmis.opacity = op
     r.mEmis.depthWrite = op > 0.98
     r.mEmis.visible = op > 0.001
     // iç kenar LED bantları: x-ray'de tamamen söner (sürekli neon halka yok)
-    const ro = op * (1 - xr)
+    // iç kenar LED bantları yalnız kamera çatı altındayken (koltuk görünümü); intro/overview'da sürekli halka yok
+    const ro = Math.min(op, low) * (1 - xr)
     r.mRings.opacity = ro
     r.mRings.visible = ro > 0.01
     r.score.mat.visible = op > 0.5

@@ -43,12 +43,12 @@ export function stoneMaterial(vertexColors: boolean) {
  */
 export function seatMaterial() {
   const m = new MeshStandardMaterial({ color: '#ffffff', roughness: 0.55, metalness: 0.0, vertexColors: true })
-  const u = { uHB: { value: -1 }, uHBAmt: { value: 0 }, uLift: { value: 0 } }
+  const u = { uHB: { value: -1 }, uHBAmt: { value: 0 }, uLift: { value: 0 }, uSel: { value: -1 }, uMapAmt: { value: 0 } }
   m.userData.u = u
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, u)
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aAvg;\nattribute float aBlk;\nuniform float uHB;\nuniform float uHBAmt;')
+      .replace('#include <common>', '#include <common>\nattribute float aAvg;\nattribute float aBlk;\nattribute float aState;\nuniform float uHB;\nuniform float uHBAmt;\nuniform float uSel;\nuniform float uMapAmt;')
       .replace(
         '#include <color_vertex>',
         `#include <color_vertex>
@@ -58,6 +58,16 @@ export function seatMaterial() {
   float lod = smoothstep(140.0, 330.0, distance(ip, cameraPosition)) * 0.8;
   float hi = step(1.001, max(vColor.r, max(vColor.g, vColor.b)));
   vColor.rgb = mix(vColor.rgb, vec3(aAvg) * color.rgb, lod * (1.0 - hi));
+  // seatmap paleti (uMapAmt ile yumuşak): seçili blok durum renkleri (geometri gölgesi × durum), diğerleri kısık
+  if (uMapAmt > 0.0) {
+    float isSel = 1.0 - step(0.5, abs(aBlk - uSel));
+    float sold = mod(aState, 2.0);
+    float hov = step(1.5, aState);
+    vec3 sc = mix(vec3(0.74, 0.75, 0.78), vec3(0.045, 0.045, 0.052), sold);
+    sc = mix(sc, mix(vec3(1.6, 1.6, 1.62), vec3(0.16, 0.16, 0.18), sold), hov);
+    vec3 mapC = mix(vColor.rgb * 0.07, color.rgb * sc, isSel);
+    vColor.rgb = mix(vColor.rgb, mapC, uMapAmt);
+  }
   // overview blok hover: blok koltukları soğuk beyaz (emissive ~0.3-0.45, bloom'a hafif değer), diğerleri hafif kısılır
   float isHB = 1.0 - step(0.5, abs(aBlk - uHB));
   vColor.rgb = mix(vColor.rgb, mix(vColor.rgb * 0.72, vec3(1.22, 1.28, 1.38), isHB), uHBAmt);
@@ -123,7 +133,7 @@ float lineMask(float dist, float w){ float fw = fwidth(dist)*1.2; return 1.0 - s
  * Çatı membranı (PTFE): tek mesh, iki yüz.
  *  - üst yüz: açık gri-beyaz, ışık alır; radyal yastık dikişleri shader'da (fwidth AA, moiré yok)
  *  - alt yüz: saha ışığıyla krem aydınlanmış (unlit, içe doğru parlak)
- *  - uOpacity: genel (kamera/faz) opaklık; uXray: overview x-ray (~0.56 + fresnel kenar); uHover*: hover bloğu üstündeki dilim ~0.25
+ *  - uOpacity: genel (kamera/faz) opaklık; uXray: overview (~0.86 opak beyaz PTFE + fresnel); uHover*: yalnız hover bloğu üstündeki dilim ~0.3
  * uv = (s: şerit enine 0..1, t: dış→iç 0..1); aTheta = halka parametresi θ.
  */
 export function membraneMaterial() {
@@ -181,14 +191,14 @@ float aaLine(float d, float w){ float f = fwidth(d) * 1.2 + 1e-5; return 1.0 - s
   outgoingLight = mix(outgoingLight, under, isUnder);
   // x-ray: yarı saydam, fresnel kenarı ve dikişler daha opak
   float fres = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 4.0);
-  float xa = clamp(0.56 + 0.3 * fres + 0.1 * seam, 0.0, 1.0);
+  float xa = clamp(0.86 + 0.12 * fres + 0.05 * seam, 0.0, 1.0);
   float a = mix(1.0, xa, uXray);
   // hover dilimi
   float rel = mod(vTheta - uHover0 + 6.2831853, 6.2831853);
-  float edge = 0.012;
+  float edge = 0.03;
   float inS = smoothstep(-edge, edge, rel) * (1.0 - smoothstep(uHoverSpan - edge, uHoverSpan + edge, rel));
   inS = max(inS, 1.0 - smoothstep(0.0, edge, 6.2831853 - rel));
-  a = mix(a, min(a, 0.25 + 0.08 * seam), uHoverAmt * inS);
+  a = mix(a, min(a, 0.3 + 0.08 * seam), uHoverAmt * inS);
   diffuseColor.a = a * uOpacity;
 #include <opaque_fragment>`,
       )

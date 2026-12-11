@@ -89,6 +89,8 @@ export interface SeatData {
   offsets: number[]
   sold: Uint8Array
   matrices: Float32Array
+  /** seatmap durum: 0 müsait, 1 dolu, +2 hover */
+  state: InstancedBufferAttribute
 }
 
 export function seatIndex(offsets: number[], ref: SeatRef) {
@@ -172,8 +174,11 @@ function buildSeats(): SeatData {
   const blkF = new Float32Array(N)
   for (let k = 0; k < N; k++) blkF[k] = blockOf[k]
   const aBlk = new InstancedBufferAttribute(blkF, 1)
+  const state = new InstancedBufferAttribute(new Float32Array(N), 1)
+  for (let k = 0; k < N; k++) state.array[k] = sold[k]
   geo.setAttribute('aAvg', aAvg)
   geo.setAttribute('aBlk', aBlk)
+  geo.setAttribute('aState', state)
   const mat = seatMaterial()
   const mesh = new InstancedMesh(geo, mat, N)
   ;(mesh.instanceMatrix.array as Float32Array).set(matrices)
@@ -184,22 +189,18 @@ function buildSeats(): SeatData {
   const lowGeo = seatGeometryLow()
   lowGeo.setAttribute('aAvg', aAvg)
   lowGeo.setAttribute('aBlk', aBlk)
+  lowGeo.setAttribute('aState', state)
   const low = new InstancedMesh(lowGeo, mat, N)
   low.instanceMatrix = mesh.instanceMatrix
   low.instanceColor = mesh.instanceColor
   low.boundingSphere = mesh.boundingSphere
   low.raycast = () => {}
   low.visible = false
-  return { mesh, low, base, blockOf, offsets, sold, matrices }
+  return { mesh, low, base, blockOf, offsets, sold, matrices, state }
 }
 
-// durum renkleri (>1 = kendinden ışıklı). Seatmap: müsait koltuk ≤1 (yalnız aydınlatma) → bloom eşiğinin altında kalır
-const AVAIL = [0.74, 0.75, 0.78] // müsait: açık gri-beyaz
-const SOLD = [0.045, 0.045, 0.052] // dolu: koyu antrasit
-const SOLD_HOVER = [0.16, 0.16, 0.18] // dolu koltuk hover: hafif açılır, parlamaz
-const HOVER = [1.6, 1.6, 1.62] // hover: Beşiktaş beyazı (tek koltuk)
-const SELECTED = [2.0, 2.0, 2.05]
-const DIM = 0.07
+// Seatmap paleti shader'da (materials.ts seatMaterial): aState 0 müsait, 1 dolu, 2 hover, 3 dolu+hover.
+// Faz geçişinde uMapAmt 0↔1 (~0.5 sn) karışır → palet pop'u yok, 40k CPU renk yazımı yok.
 const HOVER_SCALE = 1.15
 
 const isMapPhase = (p: string) => p === 'seatmap' || p === 'block'
@@ -221,45 +222,28 @@ export function Seats() {
     [data],
   )
 
-  // renk yazıcı
+  // durum yazıcı (yalnız tek koltuk / tek blok aralığı)
   const api = useMemo(() => {
-    const col = data.mesh.instanceColor!
-    const arr = col.array as Float32Array
+    const stAttr = data.state
+    const sarr = stAttr.array as Float32Array
     const mat = data.mesh.instanceMatrix
     const marr = mat.array as Float32Array
-    const st = { phase: 'intro' as string, sel: -1, hover: -1, chosen: -1, palette: '' }
-    const write = (i: number) => {
-      const b = data.blockOf[i]
-      const o = i * 3
-      let r = data.base[o]
-      let g = data.base[o + 1]
-      let bl = data.base[o + 2]
-      if (isMapPhase(st.phase) && st.sel >= 0) {
-        if (b === st.sel) {
-          const c = i === st.chosen ? SELECTED : i === st.hover ? (data.sold[i] ? SOLD_HOVER : HOVER) : data.sold[i] ? SOLD : AVAIL
-          r = c[0]
-          g = c[1]
-          bl = c[2]
-        } else {
-          r *= DIM
-          g *= DIM
-          bl *= DIM
-        }
-      }
-      arr[o] = r
-      arr[o + 1] = g
-      arr[o + 2] = bl
-    }
-    const all = () => {
-      for (let i = 0; i < TOTAL_SEATS; i++) write(i)
-      col.clearUpdateRanges()
-      col.needsUpdate = true
-    }
+    const st = { phase: 'intro' as string, hover: -1 }
     const one = (i: number) => {
       if (i < 0) return
-      write(i)
-      col.addUpdateRange(i * 3, 3)
-      col.needsUpdate = true
+      sarr[i] = (data.sold[i] ? 1 : 0) + (i === st.hover ? 2 : 0)
+      stAttr.addUpdateRange(i, 1)
+      stAttr.needsUpdate = true
+    }
+    const block = (bi: number) => {
+      const b = BLOCKS[bi]
+      const o = data.offsets[bi]
+      const n = b.rows * b.seatsPerRow
+      for (let r = 1; r <= b.rows; r++)
+        for (let q = 1; q <= b.seatsPerRow; q++) data.sold[o + (r - 1) * b.seatsPerRow + q - 1] = isSeatSold({ blockId: b.id, row: r, seat: q }) ? 1 : 0
+      for (let k = 0; k < n; k++) sarr[o + k] = (data.sold[o + k] ? 1 : 0) + (o + k === st.hover ? 2 : 0)
+      stAttr.addUpdateRange(o, n)
+      stAttr.needsUpdate = true
     }
     /** hover koltuğu hafif büyüt / eskisini geri al */
     const scale = (i: number, k: number) => {
@@ -269,35 +253,19 @@ export function Seats() {
       mat.addUpdateRange(o, 16)
       mat.needsUpdate = true
     }
-    return { st, all, one, scale }
+    return { st, one, block, scale }
   }, [data])
 
-  // faz / seçili blok değişimi: palet değiştiyse tüm renkler (40k), değişmediyse yalnız değişen kısım
+  // faz / seçili blok: yalnız seçili bloğun doluluk durumu tazelenir; renk karışımı useFrame'de (uMapAmt)
   useEffect(() => {
-    const map = isMapPhase(phase) && selIdx >= 0
-    if (map) {
-      const b = BLOCKS[selIdx]
-      const o = data.offsets[selIdx]
-      for (let r = 1; r <= b.rows; r++)
-        for (let s = 1; s <= b.seatsPerRow; s++) data.sold[o + (r - 1) * b.seatsPerRow + s - 1] = isSeatSold({ blockId: b.id, row: r, seat: s }) ? 1 : 0
-    }
     const st = api.st
-    const palette = map ? `map:${selIdx}` : 'base'
     api.scale(st.hover, 1)
-    const prevHover = st.hover
-    const prevChosen = st.chosen
-    st.phase = phase
-    st.sel = selIdx
+    const prev = st.hover
     st.hover = -1
-    st.chosen = -1
-    if (palette !== st.palette) {
-      st.palette = palette
-      api.all()
-    } else {
-      api.one(prevHover)
-      api.one(prevChosen)
-    }
-  }, [phase, selIdx, api, data])
+    api.one(prev)
+    st.phase = phase
+    if (isMapPhase(phase) && selIdx >= 0) api.block(selIdx)
+  }, [phase, selIdx, api])
 
   // koltuk hover (yalnız değişen iki koltuk). Overview blok hover'ı shader'da (uHB): CPU yazımı yok
   useEffect(
@@ -324,6 +292,13 @@ export function Seats() {
       if (u.uHB.value !== hb) u.uHBAmt.value = Math.min(u.uHBAmt.value, 0.5)
       u.uHB.value = hb
     }
+    // seatmap paleti karışımı: seçili blok uSel'de kalır, söndükten sonra -1
+    const mapOn = isMapPhase(s.phase) && s.selectedBlockId ? (BLOCK_INDEX.get(s.selectedBlockId) ?? -1) : -1
+    if (mapOn >= 0) u.uSel.value = mapOn
+    const mt = mapOn >= 0 ? 1 : 0
+    u.uMapAmt.value += (mt - u.uMapAmt.value) * (1 - Math.exp(-dt * 7))
+    if (Math.abs(u.uMapAmt.value - mt) < 0.003) u.uMapAmt.value = mt
+    if (u.uMapAmt.value === 0) u.uSel.value = -1
     const t = hb >= 0 ? 1 : 0
     u.uHBAmt.value += (t - u.uHBAmt.value) * (1 - Math.exp(-dt * 12))
     if (Math.abs(u.uHBAmt.value - t) < 0.003) u.uHBAmt.value = t
