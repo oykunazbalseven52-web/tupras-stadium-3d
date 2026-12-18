@@ -40,6 +40,7 @@ export function Intro() {
           ))}
         </h1>
         <p className="mono dim intro-sub">Tüpraş Stadyumu · Bilet seçimi</p>
+        <p className="mono dim intro-sub intro-note">Konsept demo · resmi kulüp sitesi değildir · gerçek satış yok</p>
         <div className="intro-line"><i /></div>
       </div>
     </div>

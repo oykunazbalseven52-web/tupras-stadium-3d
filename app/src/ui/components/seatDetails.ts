@@ -1,5 +1,5 @@
 import type { Block, SeatRef } from '../../data/types'
-import { isSeatSold } from '../../data/seats'
+import { isSeatTaken } from '../../db'
 import { getSeatInfo } from '../../scene/stadium/api'
 
 export function seatViewLabel(seat: SeatRef) {
@@ -10,7 +10,7 @@ export function seatViewLabel(seat: SeatRef) {
 export function adjacentSeats(block: Block, first: SeatRef, count: number): SeatRef[] {
   for (const direction of [1, -1]) {
     const group = Array.from({length: count}, (_, i) => ({...first, seat: first.seat + i * direction}))
-    if (group.every(s => s.seat >= 1 && s.seat <= block.seatsPerRow && !isSeatSold(s))) return group.sort((a,b) => a.seat-b.seat)
+    if (group.every(s => s.seat >= 1 && s.seat <= block.seatsPerRow && !isSeatTaken(s))) return group.sort((a,b) => a.seat-b.seat)
   }
   return []
 }

@@ -61,10 +61,14 @@ export function seatMaterial() {
   // seatmap paleti (uMapAmt ile yumuşak): seçili blok durum renkleri (geometri gölgesi × durum), diğerleri kısık
   if (uMapAmt > 0.0) {
     float isSel = 1.0 - step(0.5, abs(aBlk - uSel));
-    float sold = mod(aState, 2.0);
-    float hov = step(1.5, aState);
+    // aState: bit0 dolu, bit1 hover, bit2 kullanıcının bileti (kırmızı)
+    float mine = step(3.5, aState);
+    float st = aState - 4.0 * mine;
+    float sold = mod(st, 2.0);
+    float hov = step(1.5, st);
     vec3 sc = mix(vec3(0.74, 0.75, 0.78), vec3(0.045, 0.045, 0.052), sold);
     sc = mix(sc, mix(vec3(1.6, 1.6, 1.62), vec3(0.16, 0.16, 0.18), sold), hov);
+    sc = mix(sc, mix(vec3(0.78, 0.07, 0.09), vec3(1.3, 0.22, 0.24), hov), mine);
     vec3 mapC = mix(vColor.rgb * 0.07, color.rgb * sc, isSel);
     vColor.rgb = mix(vColor.rgb, mapC, uMapAmt);
   }

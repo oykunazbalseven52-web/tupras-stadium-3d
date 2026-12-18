@@ -1,10 +1,13 @@
 import { useEffect, useRef } from 'react'
-import type { Block } from '../../data/types'
-import { tl } from './format'
+import { getBlock } from '../../data/blocks'
+import { formatMatchDate, matchTitle, type Match, type Ticket } from '../../data/repo'
+import { useStore } from '../../store'
+import { seatsText, tl } from './format'
 
-export function TicketSheet({block, seatsLabel, total, onClose}: {block: Block; seatsLabel: string; total: number; onClose: () => void}) {
+export function TicketSheet({ticket, match, updated, onClose}: {ticket: Ticket; match?: Match; updated?: boolean; onClose: () => void}) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const code = `${block.id}:${seatsLabel}:${total}`
+  const block = getBlock(ticket.blockId)
+  const code = `${ticket.id}:${ticket.blockId}:${ticket.row}:${ticket.seats.join(',')}`
   let hash = 2166136261
   for (const char of code) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619)
   const cells = []
@@ -15,12 +18,16 @@ export function TicketSheet({block, seatsLabel, total, onClose}: {block: Block; 
   }
   useEffect(() => { dialog.current?.showModal() }, [])
   return <dialog ref={dialog} className="ticket-sheet" aria-labelledby="ticket-title" onCancel={e => {e.preventDefault(); onClose()}} onKeyDown={e => e.stopPropagation()}>
-    <h2 id="ticket-title">Demo biletiniz hazır</h2>
-    <p>Beşiktaş — Fenerbahçe · Süper Lig · 21:00</p>
+    <h2 id="ticket-title">{updated ? 'Biletiniz güncellendi' : 'Biletiniz kaydedildi'}</h2>
+    <p className="mono dim">{ticket.id}</p>
+    <p>{match ? `${matchTitle(match)} · ${match.competition}` : ''}<br/>{match ? formatMatchDate(match) : ''}</p>
     <svg viewBox="0 0 29 29" role="img" aria-label="Demo bilet deseni; geçerli QR kodu değildir"><rect width="29" height="29" fill="white"/><g fill="black">{cells}</g></svg>
-    <p>{block.standName} · Blok {block.id}</p><p>{seatsLabel}</p>
-    <p className="sp-price"><span className="mono total-label">TOPLAM</span>{tl(total)}</p>
-    <p className="mono">Demo — gerçek satış yok</p>
-    <button autoFocus className="btn primary" onClick={onClose}>Kapat</button>
+    <p>{block?.standName} · Blok {ticket.blockId}</p><p>{seatsText(ticket)} · {ticket.holder}</p>
+    <p className="sp-price"><span className="mono total-label">TOPLAM</span>{tl(ticket.total)}</p>
+    <p className="mono">Demo — gerçek satış yok · Biletlerim'den düzenleyebilir veya iptal edebilirsiniz</p>
+    <div className="form-actions center">
+      <button className="btn ghost" onClick={() => { onClose(); useStore.getState().setPanel('tickets') }}>Biletlerim</button>
+      <button autoFocus className="btn primary" onClick={onClose}>Kapat</button>
+    </div>
   </dialog>
 }

@@ -215,3 +215,63 @@ body{overflow:hidden;font-family:var(--f-body);color:var(--ink);-webkit-font-smo
 .seg button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .vs-hint{margin:0;font-size:11px}
 @media (max-width:720px){.viewswitch{right:12px;left:12px;bottom:auto;top:64px;align-items:stretch}.seg button{flex:1;padding:10px 6px}.vs-hint{display:none}}
+
+/* ---------- CRUD: maç fikstürü + biletlerim ---------- */
+.match-btn{appearance:none;border:1px solid var(--line);background:var(--panel);backdrop-filter:blur(10px);color:var(--ink);display:flex;flex-direction:column;align-items:flex-end;gap:3px;padding:7px 12px;text-align:right;transition:border-color .2s}
+.match-btn:hover{border-color:var(--ink)}
+.match-btn:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.btn.small{padding:8px 12px;font-size:13px}
+.btn .count{display:inline-block;min-width:18px;margin-left:6px;padding:1px 5px;background:var(--ink);color:#05070a;font-family:var(--f-mono);font-size:11px;text-align:center}
+.btn.danger{background:var(--red);border-color:var(--red);color:#fff}
+.btn.danger:hover{background:#ef2b38}
+.danger-text{color:#ff8a90}
+.danger-text:hover{border-color:#ff8a90}
+.sw.mine{background:#c8121a;border-color:#ff5a62}
+.sheet{pointer-events:auto;color:var(--ink);background:#0d0f13;border:1px solid #666;padding:0;width:min(640px,calc(100vw - 24px));max-height:88dvh;overflow:auto;font-size:14px}
+.sheet::backdrop{background:rgba(0,0,0,.72);backdrop-filter:blur(2px)}
+.sheet.confirm{width:min(460px,calc(100vw - 24px))}
+.sheet-head{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:18px 22px;background:#0d0f13;border-bottom:1px solid var(--line)}
+.sheet-head h2{font-family:var(--f-display);font-size:28px;letter-spacing:.02em;margin:0}
+.sheet-sub{margin:14px 22px 0}
+.sheet .add-btn{margin:14px 22px 0}
+.confirm-body{padding:6px 22px;line-height:1.55}
+.tickets-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.sheet select,.sheet input{background:#1a1c21;color:var(--ink);border:1px solid #555;padding:9px 11px;font:inherit;font-size:14px;border-radius:0;min-width:0}
+.sheet select:focus-visible,.sheet input:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
+.sheet input[aria-invalid=true]{border-color:#ff6b72}
+.sheet .mono select{margin-left:8px;font-family:var(--f-body)}
+.crud-list{list-style:none;margin:14px 0 22px;padding:0 22px;display:grid;gap:10px}
+.crud-item{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--line);background:rgba(255,255,255,.02)}
+.crud-item.is-active{border-color:var(--ink)}
+.crud-item:has(.crud-card){display:block;padding:0;border:0}
+.crud-main{display:grid;gap:4px;min-width:0}
+.crud-main strong{font-family:var(--f-display);font-size:20px;letter-spacing:.02em}
+.crud-main .ink{color:var(--ink)}
+.crud-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;flex-shrink:0;max-width:52%}
+.pill{font-family:var(--f-mono);font-size:11px;padding:8px 10px;border:1px solid var(--ink);align-self:center}
+.crud-card{border:1px solid var(--ink);padding:14px 16px;margin:14px 22px 0}
+.crud-list .crud-card{margin:0}
+.crud-card h3{margin:0 0 10px;font-family:var(--f-display);font-size:20px}
+.crud-form{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 22px 18px}
+.crud-card .crud-form{padding:0}
+.field{display:grid;gap:5px;align-content:start}
+.wide{grid-column:1 / -1}
+.field-error{color:#ff8a90;font-size:12px}
+.form-actions{display:flex;justify-content:flex-end;gap:8px;padding:6px 22px 20px}
+.crud-form .form-actions{padding:4px 0 0}
+.form-actions.center{justify-content:center;padding:6px 0 0}
+.empty{margin:18px 22px;padding:18px;border:1px dashed var(--line);color:var(--ink-dim);line-height:1.5}
+.owned-note{color:#ffb3b7;line-height:1.5;margin:8px 0}
+.edit-banner{pointer-events:auto;display:flex;align-items:center;gap:10px;margin:8px 0 0;padding:8px 12px}
+@media(max-width:720px){
+ .topbar{padding:10px 12px;gap:8px}
+ .topbar-l{display:none}
+ .topbar-r{gap:6px;width:100%;justify-content:space-between}
+ .match-btn{padding:8px 10px;min-width:0;flex:1;align-items:flex-start;text-align:left}
+ .match-btn .mono{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+ .match-btn .mono.dim{display:none}
+ .crud-item{flex-direction:column;align-items:stretch}
+ .crud-actions{max-width:none;justify-content:flex-start}
+ .crud-form{grid-template-columns:1fr}
+ .sheet-head{padding:14px 16px}.crud-list{padding:0 14px}.sheet-sub,.sheet .add-btn,.crud-card,.empty{margin-left:14px;margin-right:14px}
+}

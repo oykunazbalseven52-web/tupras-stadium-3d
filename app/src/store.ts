@@ -2,8 +2,10 @@ import { create } from 'zustand'
 import type { SeatRef } from './data/types'
 import { getBlock } from './data/blocks'
 import { isSeatSold } from './data/seats'
+import { isSeatReserved } from './db'
 
 export type OverviewView = 'normal' | 'interior' | 'top'
+export type Panel = 'tickets' | 'matches' | null
 export type Phase = 'intro' | 'overview' | 'block' | 'seatmap' | 'seat'
 
 interface AppState {
@@ -18,6 +20,9 @@ interface AppState {
   notify: (text: string) => void
   /** overview görünümü: normal | iç (çatı gizli, yüksek) | kuş bakışı (çatı gizli, tepeden) */
   view: OverviewView
+  /** CRUD panelleri (Biletlerim / Maçlar) */
+  panel: Panel
+  setPanel: (p: Panel) => void
   setView: (v: OverviewView) => void
   setPhase: (p: Phase) => void
   setTransitioning: (t: boolean) => void
@@ -29,6 +34,8 @@ interface AppState {
   selectSeat: (s: SeatRef) => void
   /** bir üst faza dön (seat → seatmap → overview) */
   back: () => void
+  /** Biletlerim: kamerayı doğrudan biletin koltuğuna uçur (overview / seatmap / seat fazından) */
+  showSeat: (s: SeatRef) => boolean
 }
 
 export const useStore = create<AppState>((set, get) => ({
@@ -41,6 +48,8 @@ export const useStore = create<AppState>((set, get) => ({
   notice: null,
   notify: (text) => set({ notice: { text, id: Date.now() } }),
   view: 'normal',
+  panel: null,
+  setPanel: (panel) => set({ panel }),
   setView: (view) => set({ view }),
   setPhase: (phase) => set({ phase }),
   setTransitioning: (transitioning) => set({ transitioning }),
@@ -60,6 +69,7 @@ export const useStore = create<AppState>((set, get) => ({
     const ok = (n: number, max: number) => Number.isInteger(n) && n >= 1 && n <= max
     if (!b || !ok(s.row, b.rows) || !ok(s.seat, b.seatsPerRow)) return
     if (isSeatSold(s)) return st.notify('Bu koltuk satılmış')
+    if (isSeatReserved(s)) return st.notify('Bu koltuk zaten biletinizde')
     set({ selectedSeat: s, hoveredSeat: null, phase: 'seat', transitioning: true })
   },
   back: () => {
@@ -68,5 +78,23 @@ export const useStore = create<AppState>((set, get) => ({
     if (phase === 'seat') set({ phase: 'seatmap', transitioning: true, selectedSeat: null })
     else if (phase === 'seatmap' || phase === 'block')
       set({ phase: 'overview', transitioning: true, selectedBlockId: null, hoveredSeat: null })
+  },
+  showSeat: (s) => {
+    const st = get()
+    if (st.transitioning || st.phase === 'intro' || !getBlock(s.blockId)) return false
+    const cur = st.selectedSeat
+    if (st.phase === 'seat' && cur && cur.blockId === s.blockId && cur.row === s.row && cur.seat === s.seat) return true
+    if (st.phase === 'seat') {
+      // seat → seat doğrudan geçiş kamerada tanımlı değil: önce bloğun haritasına, varışta koltuğa
+      set({ phase: 'seatmap', transitioning: true, selectedSeat: null, selectedBlockId: s.blockId, hoveredSeat: null })
+      const unsub = useStore.subscribe(n => {
+        if (n.transitioning) return
+        unsub()
+        if (n.phase === 'seatmap' && n.selectedBlockId === s.blockId) set({ selectedSeat: s, phase: 'seat', transitioning: true })
+      })
+      return true
+    }
+    set({ selectedBlockId: s.blockId, selectedSeat: s, hoveredBlockId: null, hoveredSeat: null, phase: 'seat', transitioning: true })
+    return true
   },
 }))

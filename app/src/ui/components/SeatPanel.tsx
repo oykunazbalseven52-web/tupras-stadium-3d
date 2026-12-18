@@ -3,22 +3,52 @@ import { BLOCKS, getBlock } from '../../data/blocks'
 import { useState } from 'react'
 import { TicketSheet } from './TicketSheet'
 import { seatViewLabel, adjacentSeats, audienceLabel } from './seatDetails'
-import { seatPrice } from '../../data/seats'
 import { WORLD } from '../../config/world'
 import { useStore } from '../../store'
 import { getSeatInfo } from '../../scene/stadium/api'
-import { tl } from './format'
+import { seatsText, tl } from './format'
+import { useDb } from '../../db'
+import { ValidationError, ticketTotal, type Ticket } from '../../data/repo'
+import { Modal } from './Modal'
 
 export function SeatPanel() {
   const desktop = useDesktop()
   const [count, setCount] = useState(1)
-  const [confirmed, setConfirmed] = useState(false)
+  const [step, setStep] = useState<'idle' | 'form'>('idle')
+  const [saved, setSaved] = useState<{ ticket: Ticket; updated: boolean } | null>(null)
+  const [holder, setHolder] = useState('')
+  const [holderError, setHolderError] = useState('')
   const seat = useStore(s => s.selectedSeat)
+  const match = useDb(s => s.matches.find(m => m.id === s.activeMatchId))
+  const editing = useDb(s => s.tickets.find(t => t.id === s.editingTicketId))
+  // bu koltuk aktif maçta kullanıcının bir biletine aitse (Biletlerim → Koltuğa git)
+  const owned = useDb(s => seat ? s.tickets.find(t => t.matchId === s.activeMatchId && t.blockId === seat.blockId && t.row === seat.row && t.seats.includes(seat.seat) && t.id !== s.editingTicketId) : undefined)
+  useDb(s => s.reserved)
   const info = seat ? getSeatInfo(seat) : undefined
   const viewLabel = seat ? seatViewLabel(seat) : ''
   const b = seat ? getBlock(seat.blockId) : undefined
-  const group = b && seat ? adjacentSeats(b, seat, count) : []
-  const total = b && seat ? group.length * seatPrice(b.price, seat.row, b.rows) : 0
+  const party = editing && !owned ? editing.seats.length : count
+  const group = b && seat && !owned ? adjacentSeats(b, seat, party) : []
+  const total = b && seat && match ? ticketTotal(match, b.id, seat.row, group.length) : 0
+  const save = (h: string) => {
+    if (!b || !seat || !match || !group.length) return
+    const db = useDb.getState()
+    try {
+      if (editing) {
+        const t = db.editTicket(editing.id, { matchId: match.id, blockId: b.id, row: seat.row, seats: group.map(g => g.seat) })
+        setSaved({ ticket: t, updated: true })
+      } else {
+        const t = db.addTicket({ matchId: match.id, blockId: b.id, row: seat.row, seats: group.map(g => g.seat), holder: h })
+        setSaved({ ticket: t, updated: false })
+      }
+      setStep('idle')
+    } catch (err) {
+      if (!(err instanceof ValidationError)) throw err
+      if (err.fields.holder) setHolderError(err.fields.holder)
+      else { setStep('idle'); useStore.getState().notify(err.message) }
+    }
+  }
+
   const seatsLabel = group.length ? `Sıra ${seat?.row} · Koltuk ${group[0].seat}${group.length > 1 ? `–${group[group.length - 1].seat}` : ''}` : ''
   const [dx,dz] = WORLD.bosphorusDir
   const polar = (a:number,rx:number,ry:number) => [100+Math.cos(a)*rx,65-Math.sin(a)*ry]
@@ -53,12 +83,28 @@ export function SeatPanel() {
         </div>}
         {b && seat && <p className="mono dim">{audienceLabel(b, seat)}</p>}
         {seat && seat.row <= 2 && <p className="seat-warning mono">Ön sıra: korkuluk alt görüşü kısmen kesebilir</p>}
-        <label className="party-size mono">Kişi sayısı <select value={count} onChange={e => setCount(Number(e.target.value))}>{[1,2,3,4].map(n => <option key={n} value={n}>{n}</option>)}</select></label>
-        {!group.length && <p role="alert" className="seat-warning">Bu koltuktan başlayarak {count} kişilik yan yana müsait yer bulunamadı. Kişi sayısını azaltın veya başka koltuk seçin.</p>}
+        {owned ? <p className="mono owned-note" role="status">Bu koltuk biletinizde: {owned.id} · {seatsText(owned)} · {owned.holder}</p>
+        : editing ? <p className="mono owned-note" role="status">Koltuk değiştirme: {editing.id} ({editing.seats.length} kişi) bu koltuktan başlayarak taşınacak</p>
+        : <label className="party-size mono">Kişi sayısı <select value={count} onChange={e => setCount(Number(e.target.value))}>{[1,2,3,4].map(n => <option key={n} value={n}>{n}</option>)}</select></label>}
+        {!owned && !match && <p role="alert" className="seat-warning">Fikstürde maç yok. Üst bardan bir maç ekleyin.</p>}
+        {!owned && !group.length && <p role="alert" className="seat-warning">Bu koltuktan başlayarak {party} kişilik yan yana müsait yer bulunamadı. {editing ? 'Başka koltuk seçin.' : 'Kişi sayısını azaltın veya başka koltuk seçin.'}</p>}
       </div>
-      <div className="sp-price"><span className="mono dim total-label">TOPLAM · {group.length} kişi</span>{group.length ? tl(total) : '—'}</div>
-      <div className="sp-actions"><button className="btn primary" disabled={!group.length} onClick={() => setConfirmed(true)}>Bileti Al</button></div>
+      <div className="sp-price"><span className="mono dim total-label">{owned ? 'BİLET TUTARI' : `TOPLAM · ${group.length} kişi`}</span>{owned ? tl(owned.total) : group.length ? tl(total) : '—'}</div>
+      <div className="sp-actions">{owned
+        ? <button className="btn primary" onClick={() => useStore.getState().setPanel('tickets')}>Biletlerim</button>
+        : editing
+          ? <><button className="btn ghost" onClick={() => useDb.getState().setEditingTicket(null)}>Vazgeç</button><button className="btn primary" disabled={!group.length || !match} onClick={() => save(editing.holder)}>Koltukları güncelle</button></>
+          : <button className="btn primary" disabled={!group.length || !match} onClick={() => { setHolderError(''); setStep('form') }}>Bileti Al</button>}</div>
     </section>
-    {confirmed && b && seat && <TicketSheet block={b} seatsLabel={seatsLabel} total={total} onClose={() => setConfirmed(false)}/>}
+    {step === 'form' && b && seat && match && <Modal title="Bilet bilgileri" onClose={() => setStep('idle')} className="confirm" labelId="buy-title">
+      <form className="crud-form" noValidate onSubmit={e => { e.preventDefault(); save(holder) }}>
+        <p className="wide mono dim">{b.standName} · Blok {b.id} · {seatsLabel} · {tl(total)}</p>
+        <label className="field wide"><span className="mono dim">Bilet sahibi adı soyadı</span>
+          <input autoFocus value={holder} onChange={e => { setHolder(e.target.value); setHolderError('') }} maxLength={60} name="holder" aria-invalid={!!holderError} placeholder="ör. Ayşe Yılmaz"/>
+          {holderError && <span className="field-error" role="alert">{holderError}</span>}</label>
+        <div className="form-actions wide"><button type="button" className="btn ghost" onClick={() => setStep('idle')}>Vazgeç</button><button type="submit" className="btn primary">Bileti kaydet</button></div>
+      </form>
+    </Modal>}
+    {saved && <TicketSheet ticket={saved.ticket} match={useDb.getState().matches.find(m => m.id === saved.ticket.matchId)} updated={saved.updated} onClose={() => setSaved(null)}/>}
   </>
 }

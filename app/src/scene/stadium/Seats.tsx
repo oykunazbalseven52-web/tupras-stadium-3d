@@ -7,6 +7,7 @@ import { BLOCKS, BLOCK_INDEX, TOTAL_SEATS } from '../../data/blocks'
 import { isSeatSold } from '../../data/seats'
 import type { Block, SeatRef } from '../../data/types'
 import { useStore } from '../../store'
+import { isSeatReserved, useDb } from '../../db'
 import { SEAT_D, TIERS, arcTable, rowD, seatFloor } from './layout'
 import { ringMaterial, seatMaterial } from './materials'
 
@@ -88,8 +89,10 @@ export interface SeatData {
   blockOf: Uint16Array
   offsets: number[]
   sold: Uint8Array
+  /** aktif maçta kullanıcının biletindeki koltuk */
+  mine: Uint8Array
   matrices: Float32Array
-  /** seatmap durum: 0 müsait, 1 dolu, +2 hover */
+  /** seatmap durum: 0 müsait, 1 dolu, +2 hover, +4 kullanıcının bileti */
   state: InstancedBufferAttribute
 }
 
@@ -196,7 +199,8 @@ function buildSeats(): SeatData {
   low.boundingSphere = mesh.boundingSphere
   low.raycast = () => {}
   low.visible = false
-  return { mesh, low, base, blockOf, offsets, sold, matrices, state }
+  const mine = new Uint8Array(N)
+  return { mesh, low, base, blockOf, offsets, sold, mine, matrices, state }
 }
 
 // Seatmap paleti shader'da (materials.ts seatMaterial): aState 0 müsait, 1 dolu, 2 hover, 3 dolu+hover.
@@ -231,7 +235,7 @@ export function Seats() {
     const st = { phase: 'intro' as string, hover: -1 }
     const one = (i: number) => {
       if (i < 0) return
-      sarr[i] = (data.sold[i] ? 1 : 0) + (i === st.hover ? 2 : 0)
+      sarr[i] = (data.sold[i] ? 1 : 0) + (i === st.hover ? 2 : 0) + (data.mine[i] ? 4 : 0)
       stAttr.addUpdateRange(i, 1)
       stAttr.needsUpdate = true
     }
@@ -240,8 +244,13 @@ export function Seats() {
       const o = data.offsets[bi]
       const n = b.rows * b.seatsPerRow
       for (let r = 1; r <= b.rows; r++)
-        for (let q = 1; q <= b.seatsPerRow; q++) data.sold[o + (r - 1) * b.seatsPerRow + q - 1] = isSeatSold({ blockId: b.id, row: r, seat: q }) ? 1 : 0
-      for (let k = 0; k < n; k++) sarr[o + k] = (data.sold[o + k] ? 1 : 0) + (o + k === st.hover ? 2 : 0)
+        for (let q = 1; q <= b.seatsPerRow; q++) {
+          const ref = { blockId: b.id, row: r, seat: q }
+          const k = o + (r - 1) * b.seatsPerRow + q - 1
+          data.mine[k] = isSeatReserved(ref) ? 1 : 0
+          data.sold[k] = data.mine[k] || isSeatSold(ref) ? 1 : 0
+        }
+      for (let k = 0; k < n; k++) sarr[o + k] = (data.sold[o + k] ? 1 : 0) + (o + k === st.hover ? 2 : 0) + (data.mine[o + k] ? 4 : 0)
       stAttr.addUpdateRange(o, n)
       stAttr.needsUpdate = true
     }
@@ -266,6 +275,18 @@ export function Seats() {
     st.phase = phase
     if (isMapPhase(phase) && selIdx >= 0) api.block(selIdx)
   }, [phase, selIdx, api])
+
+  // bilet ekleme / iptal / koltuk değiştirme / maç değişimi: açık bloğun doluluğu anında tazelenir
+  useEffect(
+    () =>
+      useDb.subscribe((d, p) => {
+        if (d.reserved === p.reserved) return
+        const s = useStore.getState()
+        const bi = s.selectedBlockId ? (BLOCK_INDEX.get(s.selectedBlockId) ?? -1) : -1
+        if (bi >= 0) api.block(bi)
+      }),
+    [api],
+  )
 
   // koltuk hover (yalnız değişen iki koltuk). Overview blok hover'ı shader'da (uHB): CPU yazımı yok
   useEffect(
@@ -416,7 +437,7 @@ function SeatPicker({ data, blockIdx }: { data: SeatData; blockIdx: number }) {
     const k = e.instanceId
     if (k === undefined) return
     if (data.sold[off + k]) {
-      useStore.getState().notify('Bu koltuk satılmış')
+      useStore.getState().notify(data.mine[off + k] ? 'Bu koltuk zaten biletinizde' : 'Bu koltuk satılmış')
       return
     }
     document.body.style.cursor = ''
